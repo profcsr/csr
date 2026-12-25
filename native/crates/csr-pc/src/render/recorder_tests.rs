@@ -887,6 +887,21 @@ fn draws_of_every_kind_make_the_picture_they_should() {
         barrier(&mut d, other, 3, 6);
         let got = picture(&mut d, 33);
         assert_eq!(got, std::array::from_fn(|y| std::array::from_fn(|x| 0xff00_0000 | (y as u32) << 8 | x as u32)));
+
+        // A pipeline object that is there with no pipeline yet: the title's own draw leaves it out, and so does this one (told beside the
+        // gates). A lookup that gives no object at all is not the title's way: left out, and counted in G1.
+        let counts = |d: &Desk| [d.count(|c| &c.left_out), d.count(|c| &c.not_made), d.count(|c| &c.skipped)];
+        let [left, not_made, skipped] = counts(&d);
+        let unmade = d.m.take(0x40);
+        d.set(at::PIPELINE, unmade);
+        d.raise(engine::PIPELINE);
+        d.rec.draw(Work::Vertices { count: 3, instances: 1, first: 0 });
+        assert_eq!(counts(&d), [left, not_made, skipped + 1]);
+        d.set(at::PIPELINE, 0usize);
+        put(layout + 0x80, 0usize);
+        d.raise(engine::PIPELINE);
+        d.rec.draw(Work::Vertices { count: 3, instances: 1, first: 0 });
+        assert_eq!(counts(&d), [left + 1, not_made + 1, skipped + 1]);
     }
     d.rec.segment();
     d.r.frame();
@@ -1334,33 +1349,55 @@ fn root_views_at_no_address_are_refused_and_unusual_ones_kept_and_told() {
 #[test]
 fn dispatches_wait_for_the_engines_own_pipeline_objects_unless_asked_otherwise() {
     assert_eq!([None, Some(""), Some("dispatches"), Some("x")].map(engine_wait_of), [EngineWait::Dispatches; 4]);
+    assert_eq!([Some("cut"), Some(" Cut ")].map(engine_wait_of), [EngineWait::Cut; 2]);
     assert_eq!([Some("0"), Some(" Off ")].map(engine_wait_of), [EngineWait::Off; 2]);
     assert_eq!([Some("1"), Some(" On "), Some("all")].map(engine_wait_of), [EngineWait::All; 3]);
 }
 
-/// A wait for the engine's object goes on while the engine makes objects, and ends when it made none for a while (it may wait for us).
+/// By default a wait for the engine's object has no end but the object: it goes on while the engine makes nothing at all, far past the
+/// opt-in cut, and the watchdog is told all the while.
 #[test]
-fn a_wait_for_the_engines_object_lasts_as_long_as_the_engine_makes_objects() {
+fn a_wait_for_the_engines_object_goes_on_until_it_is_made() {
     use std::cell::Cell;
-    let still = std::time::Duration::from_millis(30);
-    assert!(wait_for_engine_with(|| true, || 0, still));
-    // The engine makes others for a while, then ours.
-    let (looks, made) = (Cell::new(0u32), Cell::new(0u64));
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    assert!(wait_for_engine_with(|| true, || 0, None, ms(5)));
+    // The engine makes nothing for twenty cuts' time, then ours: waited for, never left out.
+    let still = ms(10);
     let began = Instant::now();
+    let told = Cell::new(false);
     let there = || {
-        looks.set(looks.get() + 1);
-        began.elapsed() >= still * 4
+        told.set(told.get() || super::super::programs::ENGINE_WAITING.load(Relaxed) != 0);
+        began.elapsed() >= still * 20
     };
-    assert!(wait_for_engine_with(there, || {
+    assert!(wait_for_engine_with(there, || 7, None, ms(5)));
+    assert!(began.elapsed() >= still * 20);
+    assert!(told.get(), "the watchdog is told that the title gets on while it waits");
+    // The engine makes others for a while, then ours.
+    let made = Cell::new(0u64);
+    let began = Instant::now();
+    assert!(wait_for_engine_with(|| began.elapsed() >= ms(40), || {
         made.set(made.get() + 1);
         made.get() / 4
-    }, still));
-    assert!(began.elapsed() >= still * 4);
-    // It makes nothing: given up after `still`.
+    }, None, ms(5)));
+}
+
+/// `LARP_ENGINE_PIPELINE_WAIT=cut` only: the wait ends when the engine made no object for the cut's time (the call is then left out, G1),
+/// and goes on while the engine makes others.
+#[test]
+fn the_opt_in_cut_ends_a_wait_only_while_the_engine_makes_nothing() {
+    use std::cell::Cell;
+    let still = std::time::Duration::from_millis(30);
     let began = Instant::now();
-    assert!(!wait_for_engine_with(|| false, || 7, still));
+    assert!(!wait_for_engine_with(|| false, || 7, Some(still), still * 100));
     assert!(began.elapsed() >= still && began.elapsed() < still * 20);
-    assert_eq!(super::super::programs::ENGINE_WAITING.load(Relaxed), 0);
+    let made = Cell::new(0u64);
+    let began = Instant::now();
+    assert!(wait_for_engine_with(|| began.elapsed() >= still * 4, || {
+        made.set(made.get() + 1);
+        made.get()
+    }, Some(still), still * 100));
+    assert!(began.elapsed() >= still * 4);
 }
 
 #[test]

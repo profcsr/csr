@@ -19,8 +19,9 @@ name = "csr-starter"
 path = "src/main.rs"
 
 [dependencies]
-# The pack maker (csr-refpack, which brings csr-shader, csr-archive and csr-tracy; tools/pack's workspace).
-csr-refpack = { path = "../pack/crates/csr-refpack" }
+# The pack maker: csr-pack, our translator (csr-translator) with the switches and defaults of csr-pack.exe, so the pack made here is the
+# one csr-pack makes (tools/pack's workspace; it brings csr-archive and csr-tracy).
+csr-pack = { path = "../pack/crates/csr-pack" }
 blake3 = "1.8.7"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Storage_FileSystem"] }
 

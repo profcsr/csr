@@ -233,11 +233,13 @@ counts! {
     copies,
     lists,
     wasted,
-    /// Left out: no target or no program, a quad mask that leaves nothing. Of them dispatches whose pipeline object the engine had not made
-    /// (after [`engine_wait`]).
+    /// Left out (G1): no target or no program, a quad mask that leaves nothing. Of them draws and dispatches without the engine's pipeline
+    /// object: dispatches whose object the engine had not made (only with `LARP_ENGINE_PIPELINE_WAIT=off` or `cut`, [`engine_wait`]), draws
+    /// whose lookup gave none ([`Lacks::NoObject`]).
     left_out,
     not_made,
-    /// Draws the engine leaves out itself: their pipeline object has no pipeline yet (not counted as left out, [`Lacks::Object`]).
+    /// Draws the title's own draw leaves out: their pipeline object is there and has no pipeline yet ([`Lacks::Object`], the title's test of
+    /// it at +0xBFDDB). Told beside the gates, not counted as left out: the console does not draw them either.
     skipped,
     /// Dispatches that waited for the engine to make their pipeline object, and the microseconds.
     engine_waits,
@@ -283,17 +285,19 @@ fn copy_key(from: &[u32], turn: impl Fn(u32) -> u32) -> Box<[u32]> {
 /// What waits for the pipeline objects the engine has not made yet ([`engine_wait`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EngineWait {
-    /// Nothing (the native renderer's own): such a dispatch is left out.
+    /// Nothing (the native renderer's own, opt-in): such a dispatch is left out (counted, G1).
     Off,
-    /// Dispatches: the engine's own dispatch does not look whether its program's pipeline is made, it runs with the one set before, so it is
-    /// not the engine leaving it out; it waits for the engine's own thread that makes it.
+    /// Dispatches (the default): the engine's own dispatch does not look whether its program's pipeline is made, it runs with the one set
+    /// before, so leaving it out is not the engine's way; it waits for the engine's own thread that makes it, for as long as that takes (G1).
     Dispatches,
+    /// Dispatches wait, and are left out when the engine made no pipeline object for [`ENGINE_STILL`] (opt-in, counted, G1).
+    Cut,
     /// Draws too (a test): the engine's own draw leaves out a draw whose pipeline object has no pipeline yet, and this one is drawn.
     All,
 }
 
-/// `LARP_ENGINE_PIPELINE_WAIT`: unset, `dispatches`: [`EngineWait::Dispatches`]; `0`/`off`: [`EngineWait::Off`] (the native renderer's own); `1`/`on`/`all`:
-/// [`EngineWait::All`]. A wait lasts as long as the engine makes pipeline objects ([`ENGINE_STILL`]), with the watchdog told meanwhile. Read once.
+/// `LARP_ENGINE_PIPELINE_WAIT`: unset, `dispatches`: [`EngineWait::Dispatches`]; `cut`: [`EngineWait::Cut`]; `0`/`off`: [`EngineWait::Off`]
+/// (the native renderer's own); `1`/`on`/`all`: [`EngineWait::All`]. The watchdog is told meanwhile that the title gets on. Read once.
 fn engine_wait() -> EngineWait {
     static ON: OnceLock<EngineWait> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -309,37 +313,59 @@ fn engine_wait_of(value: Option<&str>) -> EngineWait {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("0" | "off" | "false" | "no") => EngineWait::Off,
         Some("1" | "on" | "true" | "yes" | "all") => EngineWait::All,
+        Some("cut") => EngineWait::Cut,
         _ => EngineWait::Dispatches,
     }
 }
 
-/// How long a wait for the engine's own pipeline object goes on while the engine makes none at all ([`super::device::engine_made`]): it may
-/// then be waiting for this thread, and the call is left out (counted, G1).
+/// With `LARP_ENGINE_PIPELINE_WAIT=cut` only: how long a wait for the engine's own pipeline object goes on while the engine makes none at all
+/// ([`super::device::engine_made`]); the call is left out then (counted, G1).
 const ENGINE_STILL: Duration = Duration::from_millis(250);
 
-/// Waits until `there` (the engine made the object), as long as the engine makes pipeline objects: `false` when it made none for
-/// [`ENGINE_STILL`]. The watchdog is told meanwhile that the title gets on ([`Programs::waiting`]).
+/// A wait in which the engine made no pipeline object for this long is said in the log, and again each time as long (it goes on).
+const ENGINE_STILL_SAID: Duration = Duration::from_secs(10);
+
+/// A wait yields its thread this long, then sleeps a millisecond at a time.
+const ENGINE_YIELDS: Duration = Duration::from_millis(5);
+
+/// Waits until `there` (the engine made the object). By default for as long as that takes ([`EngineWait::Dispatches`]); with
+/// [`EngineWait::Cut`], `false` when the engine made no pipeline object for [`ENGINE_STILL`]. The watchdog is told all the while that the title
+/// gets on ([`Programs::waiting`]), as for pipelines being compiled.
 fn wait_for_engine(there: impl Fn() -> bool) -> bool {
-    wait_for_engine_with(there, super::device::engine_made, ENGINE_STILL)
+    let still = (engine_wait() == EngineWait::Cut).then_some(ENGINE_STILL);
+    wait_for_engine_with(there, super::device::engine_made, still, ENGINE_STILL_SAID)
 }
 
-fn wait_for_engine_with(there: impl Fn() -> bool, made: impl Fn() -> u64, still: Duration) -> bool {
+/// The same with its clocks given: `still`, the cut (`None`: none); `said`, when a wait without the engine making anything is told.
+fn wait_for_engine_with(there: impl Fn() -> bool, made: impl Fn() -> u64, still: Option<Duration>, said: Duration) -> bool {
     if there() {
         return true;
     }
     super::programs::ENGINE_WAITING.fetch_add(1, Relaxed);
-    let (mut seen, mut since) = (made(), Instant::now());
+    let began = Instant::now();
+    let (mut seen, mut since, mut told) = (made(), began, 0u32);
     let came = loop {
         if there() {
             break true;
         }
         let now = made();
         if now != seen {
-            (seen, since) = (now, Instant::now());
-        } else if since.elapsed() >= still {
+            (seen, since, told) = (now, Instant::now(), 0);
+        } else if still.is_some_and(|still| since.elapsed() >= still) {
             break false;
+        } else if since.elapsed() >= said * (told + 1) {
+            told += 1;
+            tracing::warn!(
+                waited_s = began.elapsed().as_secs(),
+                "PC renderer: a call waits for the engine's own pipeline object, and the engine made none for {} s (it goes on waiting)",
+                (said * told).as_secs()
+            );
         }
-        std::thread::yield_now();
+        if began.elapsed() < ENGINE_YIELDS {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     };
     super::programs::ENGINE_WAITING.fetch_sub(1, Relaxed);
     came
@@ -348,8 +374,14 @@ fn wait_for_engine_with(there: impl Fn() -> bool, made: impl Fn() -> u64, still:
 /// Why a draw has no pipeline ([`Recorder::graphics_program`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lacks {
-    /// Its pipeline object has no pipeline yet: the engine's own draw leaves it out then.
+    /// Its pipeline object is there and has no pipeline yet: the engine's own draw leaves it out then (not counted as left out). The title's
+    /// flush keeps the object's pipeline (`ctx + 0x32148` = `object + 0x38`, at +0x326A2 and +0x3276F) and every kind of draw tests that for
+    /// none before it records anything (`cmp qword [ctx + 0x32148], 0` / `je`, as at +0xBFDDB, +0xBFE38 and +0xBFED4 in the draw at +0xBFA70,
+    /// and in each of the other nine draws [`super::hooks`] has in its place).
     Object,
+    /// The engine's lookup gave no pipeline object at all: the title's flush reads the object's pipeline without a test for none
+    /// (+0x3276B), so this is not the engine's way of leaving it out: counted as left out (G1), of them [`Counts::not_made`].
+    NoObject,
     /// Another reason: counted as left out.
     Other,
 }
@@ -374,7 +406,7 @@ impl Renderer {
             s.ok_or_else(|| "no indirect signature".to_owned())
         };
         let amd = super::card::is_amd(device);
-        let split = indirect::split_of(std::env::var("HUSTLER_INDIRECT_SPLIT").ok().as_deref(), amd);
+        let split = indirect::split_of(std::env::var("HUSTLER_INDIRECT_SPLIT").ok().as_deref());
         tracing::info!(?split, amd, "PC renderer: dispatches of more than 65,535 groups in a dimension (HUSTLER_INDIRECT_SPLIT)");
         let of = Arc::downgrade(&views);
         textures.on_birth(Box::new(move |object| {
@@ -453,7 +485,7 @@ impl Renderer {
         let mut n = self.whys.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = n.get_mut(why) {
             *c += 1;
-        } else if n.len() < 200 {
+        } else if n.len() < 200 || super::gates::always_counted(why) {
             tracing::warn!(why, "PC renderer: something is not drawn as the engine wants it (counted from here on)");
             n.insert(why.to_owned(), 1);
         }
@@ -597,8 +629,8 @@ impl Renderer {
         whys.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         whys.truncate(16);
         format!(
-            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); left out {} ({} dispatches the engine had no pipeline for yet) and {} by \
-             their quad mask; {} draws the engine leaves out itself (their pipeline object has none yet); {} dispatches waited for the engine's \
+            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); left out {} ({} draws and dispatches without the engine's pipeline object) and {} by \
+             their quad mask; {} draws the title's own draw leaves out (their pipeline object has none yet); {} dispatches waited for the engine's \
              pipeline object ({:.1} ms); {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} kept, {} in place, {} copied before in the frame; {} views of persistent records copied for draws' tables, {} copied before in the frame, {} read where they are; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
              many; {whys:?}",
             n(&c.draws),
@@ -1225,6 +1257,12 @@ impl Recorder {
                     self.write_down(Pipe::Graphics, "LEFT OUT BY THE ENGINE (its pipeline object has none yet)", None, None, None);
                     return;
                 }
+                Err(Lacks::NoObject) => {
+                    r.counts.not_made.fetch_add(1, Relaxed);
+                    r.counts.left_out.fetch_add(1, Relaxed);
+                    self.write_down(Pipe::Graphics, "LEFT OUT (no pipeline object)", None, None, None);
+                    return;
+                }
                 Err(Lacks::Other) => {
                     r.counts.left_out.fetch_add(1, Relaxed);
                     self.write_down(Pipe::Graphics, "LEFT OUT (no pipeline)", None, None, None);
@@ -1355,7 +1393,7 @@ impl Recorder {
             let r = self.shared();
             let program: usize = ctx!(self, at::PROGRAM);
             // (A program whose pipeline the engine has not made yet has another number there. The engine's own dispatch does not look: it runs
-            // with the pipeline set before. So it is waited for, as long as the engine makes pipeline objects: [`engine_wait`].)
+            // with the pipeline set before. So it is waited for, until the engine has made it: [`engine_wait`].)
             let unmade = |program: usize| std::ptr::read_volatile((program + 0x50) as *const u64) & 0x300_0000_0000_0000 == 0x200_0000_0000_0000;
             if program != 0 && unmade(program) && engine_wait() != EngineWait::Off {
                 let began = Instant::now();
@@ -1855,7 +1893,7 @@ impl Recorder {
             }
             self.object = object;
             if object == 0 {
-                return Err(Lacks::Object);
+                return Err(Lacks::NoObject);
             }
             if forced {
                 wait_for_engine(|| std::ptr::read_volatile((object + 0x1d) as *const i8) < 0 && get::<usize>(object + 0x38) != 0);

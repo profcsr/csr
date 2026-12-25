@@ -61,6 +61,12 @@ struct Build {
     size: Option<(u64, usize)>,
 }
 
+/// The bench for a build of `bytes`: as it grows (by powers of two, at least [`BENCH`]), and the least it can be.
+fn bench_sizes(bytes: u64) -> [u64; 2] {
+    let least = bytes.max(1).next_multiple_of(1 << 16);
+    [bytes.next_power_of_two().max(BENCH), least]
+}
+
 /// An address on the card as our programs take one: on 16 bytes, and what is left of it.
 fn split(va: u64) -> (u64, u32) {
     (va & !15, (va & 15) as u32)
@@ -105,7 +111,11 @@ impl Recorder {
     pub(crate) unsafe fn make_small(&mut self, from: &[u64], to: &[u64]) {
         // SAFETY: the caller's, all the way down.
         unsafe {
-            if from.is_empty() || !self.shared().rays.on() || !self.begin() {
+            if from.is_empty() || !self.shared().rays.on() {
+                return;
+            }
+            if !self.begin() {
+                self.shared().rays.counts.not_built.fetch_add(from.len() as u64, Relaxed);
                 return;
             }
             self.barriers();
@@ -180,7 +190,10 @@ impl Recorder {
                         open.structures.push(rays::Event::Read { at, serial });
                         (at, !built)
                     }
-                    None => (r.rays.nothing, false),
+                    None => {
+                        r.rays.counts.stood_in.fetch_add(1, Relaxed);
+                        (r.rays.nothing, false)
+                    }
                 }
             }
             None => {
@@ -216,7 +229,11 @@ impl Recorder {
     unsafe fn structures(&mut self, jobs: &[Job]) {
         // SAFETY: the caller's, all the way down.
         unsafe {
-            if jobs.is_empty() || !self.shared().rays.on() || !self.begin() {
+            if jobs.is_empty() || !self.shared().rays.on() {
+                return;
+            }
+            if !self.begin() {
+                self.shared().rays.counts.not_built.fetch_add(jobs.len() as u64, Relaxed);
                 return;
             }
             self.barriers();
@@ -225,6 +242,7 @@ impl Recorder {
             for job in jobs {
                 if let Err(why) = self.prepare(&mut batch, job) {
                     r.why(&why);
+                    r.rays.counts.not_built.fetch_add(1, Relaxed);
                     // Rays may come to it nevertheless: then there is nothing in it.
                     if let Some((room, None)) = r.rays.at(job.to)
                         && room >= r.rays.least
@@ -464,8 +482,13 @@ impl Recorder {
         }
         if self.bench.as_ref().is_none_or(|b| bytes > b.bytes) {
             let r = self.shared();
-            let bytes = bytes.next_power_of_two().max(BENCH);
-            let buffer = rays::own_buffer(&r.device, bytes)?;
+            // (Where the card has no room for the bench as it grows, it is tried as big as this build needs.)
+            let [roomy, least] = bench_sizes(bytes);
+            let (buffer, bytes) = match rays::own_buffer(&r.device, roomy) {
+                Ok(buffer) => (buffer, roomy),
+                Err(_) if least < roomy => (rays::own_buffer(&r.device, least)?, least),
+                Err(why) => return Err(why),
+            };
             // SAFETY: a plain query.
             let va = unsafe { buffer.GetGPUVirtualAddress() };
             if let Some(old) = self.bench.replace(Bench { buffer, va, bytes, used: 0 }) {
@@ -560,3 +583,23 @@ impl Recorder {
 
 /// (The least a packed buffer is, for a source that says nothing.)
 const _: () = assert!(PACKED_HEAD == 12 && NOWHERE == u32::MAX);
+
+#[cfg(test)]
+mod bench_tests {
+    use super::{BENCH, bench_sizes};
+
+    #[test]
+    fn the_bench_grows_by_powers_of_two_and_can_be_just_as_big_as_a_build_needs() {
+        assert_eq!(bench_sizes(1), [BENCH, 1 << 16]);
+        assert_eq!(bench_sizes(BENCH + 1), [2 * BENCH, BENCH + (1 << 16)]);
+        let big = (700 << 20) + 5;
+        let [roomy, least] = bench_sizes(big);
+        assert_eq!(roomy, 1 << 30);
+        assert!(least >= big && least < big + (1 << 16), "{least}");
+        // Never more than as it grows: the second try is only ever smaller.
+        for bytes in [0, 255, 1 << 16, (1 << 16) + 1, 3 << 20, 123_456_789] {
+            let [roomy, least] = bench_sizes(bytes);
+            assert!(least <= roomy && least >= bytes, "{bytes}: {roomy} {least}");
+        }
+    }
+}

@@ -2,13 +2,13 @@
 resolver = "3"
 # The pack crates of the native renderer, offline, CPU only (nothing of the title runs):
 # - `crates/csr-translator`: our own translator (all of larp's AMD and NVIDIA shader fixes); `crates/csr-pack` writes `render.pack` from
-#   it in the renderer's binding layout, and checks it against the reference.
-# - `crates/csr-refpack`: the reference pack maker (what the starter links), with its translator `crates/csr-shader`, the game's archives
+#   it in the renderer's binding layout, and checks it against the reference; the starter (`tools/starter`) links it too.
+# - `crates/csr-refpack`: the reference pack maker (for comparing only), with its translator `crates/csr-shader`, the game's archives
 #   `crates/csr-archive` and the profiler's marks `crates/csr-tracy`; `apps/csr/build_support` has the build helper they reach by path.
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

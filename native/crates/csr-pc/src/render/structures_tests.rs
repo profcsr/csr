@@ -257,3 +257,23 @@ fn rays_hit_what_the_engine_described() {
     s.d.rec.segment();
     s.d.quiet();
 }
+
+#[test]
+fn a_build_the_card_cannot_take_counts_in_gate_g2() {
+    let Some(mut s) = Scene::new() else { return };
+    let plain = HIGH + 0x100;
+    s.d.write(plain, &corners(0.0, 5.0).iter().flatten().map(|f| f.to_bits()).collect::<Vec<_>>());
+    let triangle = s.geometry([0, 6], [0, 3], 0, 0, plain, 12);
+    let list = s.d.m.take(56);
+    put(list, triangle);
+    let record = s.d.m.take(0x40);
+    put(record + 0x28, Inputs::new(1, 4, 1, list as u64));
+    // Memory too small for what the record describes: not built, and the gate says so.
+    let tight = s.d.r.rays.take(256).expect("memory for a structure");
+    let before = s.d.r.rays.g2();
+    // SAFETY: records of the test's.
+    unsafe { s.d.rec.build(&[record], &[tight], &[0]) };
+    assert_eq!(s.d.r.rays.g2() - before, 1);
+    assert!(s.d.r.rays.line().contains("1 builds the card did not get as asked"), "{}", s.d.r.rays.line());
+    s.d.rec.segment();
+}

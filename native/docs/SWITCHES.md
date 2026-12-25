@@ -111,8 +111,8 @@ The launcher shows them under csr's own words.
 | `HUSTLER_IME_ENGLISH` | upstream's | upstream's; see its source | `crates/csr-pc/src/panels/f1/extra.rs` |
 | `HUSTLER_INDIRECT_BATCH` | upstream's | upstream's; see its source | `crates/csr-pc/src/panels/f1/extra.rs` |
 | `HUSTLER_INDIRECT_GUARD` | upstream's | upstream's; see its source | `crates/csr-pc/src/render/indirect.rs` |
-| `HUSTLER_INDIRECT_PARTS` | upstream's | upstream's; see its source | `crates/csr-pc/src/render/indirect.rs` |
-| `HUSTLER_INDIRECT_SPLIT` | upstream's | upstream's; see its source | `crates/csr-pc/src/render/recorder.rs` |
+| `HUSTLER_INDIRECT_PARTS` | 16 | the parts (2 to 16) a split indirect dispatch runs in, 65,535 groups in x each; fewer relaxes gate G4 (a record past them runs its first so many groups, told). | `crates/csr-pc/src/render/indirect.rs` |
+| `HUSTLER_INDIRECT_SPLIT` | on | dispatches of more than 65,535 groups in x run in parts with their first group (every card); `all` splits every indirect dispatch of a program with a group base; `0`/`off` relaxes gate G4 (they run as asked, which Direct3D leaves undefined). | `crates/csr-pc/src/render/recorder.rs` |
 | `HUSTLER_INPLACE_VIEW` | upstream's | upstream's; see its source | `crates/csr-pc/src/panels/f1/extra.rs` |
 | `HUSTLER_INPUT_SCRIPT` | upstream's | upstream's; see its source | `crates/csr-input/src/script.rs` |
 | `HUSTLER_JOIN_PARTS` | upstream's | upstream's; see its source | `crates/csr-pc/src/panels/f1/extra.rs` |
@@ -356,7 +356,7 @@ The launcher shows them under csr's own words.
 | `LARP_DS_PS5_FEEL` | auto (on with a PlayStation pad) | the PS5 build's haptic feel for the DualSense; `on`/`off`. | `crates/csr-input/src/feel.rs` |
 | `LARP_DS_SPEAKER` | on | a wired DualSense's own speaker plays the sounds the PS5 build sends there (title audio patched at the start, byte-checked; only with a DualSense on USB and USB haptics). | `crates/csr-input/src/speaker.rs` |
 | `LARP_DS_SPEAKER_GAIN_DB` | 0 | the pad speaker's level in dB (-24..24); F10's DualSense speaker level row (-12..+6), live. | `crates/csr-input/src/speaker.rs` |
-| `LARP_ENGINE_PIPELINE_WAIT` | off | opt-in: a draw also waits for the engine's own pipeline object. | `crates/csr-pc/src/render/recorder.rs` |
+| `LARP_ENGINE_PIPELINE_WAIT` | dispatches | a dispatch whose program's pipeline object the engine has not made yet waits until it is made, with no time limit (the watchdog is told meanwhile; G1). Opt-in, relaxing G1 and counted there: `cut` leaves such a dispatch out once the engine made no pipeline object for 250 ms; `0`/`off` leaves it out at once (the native renderer's own). `1`/`all` (a test): a draw also waits for its object's pipeline, which the title's own draw leaves out (+0xBFDDB). | `crates/csr-pc/src/render/recorder.rs` |
 | `LARP_ENTITY_GUARD` | on | the title's entity test reading the model of an entity whose model it does not know (+0x4aad563) counts it as no match instead of crashing; `0` leaves the crash. Byte-checked at start, all or none; counted in the log. From Clancy v1.11 via SHADDER v12.0. | `crates/csr-loader/src/entity_guard.rs` |
 | `LARP_FAST_SCAN_4DA9EC0` | off | a faster scan in a function run once per recording task. | `crates/merged-title/src/title_opt.rs` |
 | `LARP_FG_SKIP_REASONS` | off | the first frame-generation presents without inputs said one by one in the log. | `crates/csr-pc/src/render/fgskip.rs` |

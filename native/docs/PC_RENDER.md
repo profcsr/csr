@@ -353,9 +353,12 @@ sides such a change costs the card 2.6 us, with the use named 0.5 us, whatever e
 ## The recorder
 
 `recorder.rs`: one for each context of the engine. It opens a list at the first command, compares the context with what the list has, and sets
-what differs. A draw waits for a pipeline that is not made yet, up to five seconds (`HUSTLER_PC_RENDER_WAIT=0` leaves it out instead): the engine draws
-many things once and keeps the result, and a draw that is left out is missing for good. What cannot be drawn is counted by reason, and the first of
-each reason is logged.
+what differs. A draw waits for a pipeline that is not made yet until it is there (a test's `HUSTLER_PC_RENDER_WAIT` sets a limit): the engine draws
+many things once and keeps the result, and a draw that is left out is missing for good. A dispatch whose program's pipeline object the engine has not
+made yet waits for the engine's own thread that makes it, with no time limit (`LARP_ENGINE_PIPELINE_WAIT`); the title's watchdog is told meanwhile
+that it gets on. A draw whose pipeline object is there and has no pipeline yet is left out as the title's own draw leaves it out (each of its draws
+tests the object's pipeline for none, as at +0xBFDDB), told beside the gates. What cannot be drawn is counted by reason (G1), and the first of each
+reason is logged.
 
 The recorders of the engine's threads share no counts: each has its own and hands them in when a list ends. Adding to a shared one from eight threads
 at each draw cost a third of the frame.
@@ -496,9 +499,11 @@ On the console the engine builds these with programs of its own, in the console'
 `structures.rs` (the builds), `hooks_rays.rs` (the engine's fifteen places: memory, sizes, release, files' structures, and the build, copy and unpack
 functions of both kinds of contexts), `shaders/rays.hlsl`.
 
-* **Memory.** The engine asks for memory for a structure and gets an address of a reserved buffer of ours (2 GiB, filled as it is dealt out). It is
+* **Memory.** The engine asks for memory for a structure and gets an address of a reserved buffer of ours (2 GiB of addresses, card memory
+  behind them by the 2 MiB block as they are dealt out; the triangles kept beside them have 4 GiB, as programs reach them by 32 bits). It is
   the card's own address, so the engine's instance descriptions and views name the right structure without any translation. Sizes come from the
-  driver.
+  driver. Neither is a limit the console has; a play run (12-25) used 395 MiB of the 2 GiB, 250 of them the engine's own arena, and
+  72 MiB of the 4 GiB. A structure that finds no room is counted in G2.
 * **The engine's arena.** Structures that change each frame lie in one stretch the engine deals out itself; it gets a stretch of the same buffer.
 * **Structures of the game's files** are in the console's format. What we build comes from the geometry the file's record names, at the time the
   engine asks for the copy.
@@ -509,7 +514,8 @@ functions of both kinds of contexts), `shaders/rays.hlsl`.
   none: the program has a path for it.
 * **Smaller copies.** A finished size is written into the engine's own buffer for it; nought there means "not yet, ask again". On NVIDIA cards an update
   neither carries the flag for this nor asks for a size: the driver may hang.
-* **What cannot be built** becomes an empty structure and is counted, so that rays come through.
+* **What cannot be built** (memory too small for it, its geometry nowhere, no room for the builder's notes even as big as that build needs, or
+  no list to record it in) is counted in G2; memory nothing was ever built in gets the empty structure, so that rays come through.
 * **An entry's address says nothing about which structure it is.** The engine keeps its entries (one a structure) in two pairs of hash tables and
   carries those in use over from one half to the other each frame, so the place an entry stood in belongs to somebody else soon after. What was not
   carried over goes on a list, and the function that works that list off is the only one that gives a structure of a file back. Ours are given back

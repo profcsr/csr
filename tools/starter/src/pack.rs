@@ -1,7 +1,9 @@
-//! `render.pack`, made from the player's own game files for the kind of card of this PC (`csr_refpack`). The same
-//! files and note as the classic program's start makes (its `native/making.rs`), so either can go on from the other:
+//! `render.pack`, made from the player's own game files for the kind of card of this PC by our translator (`csr_pack`, as
+//! `csr-pack.exe` makes it: the same programs, switches and defaults, and the same key). The same files and note as the classic
+//! program's start and the launcher make, so either can go on from the other:
 //!
-//! - `render.pack` begins with [`TAG`]; beside it `render.pack.from` says `<BLAKE3 of the exe> <card kind> <VERSION> <bytes>`;
+//! - `render.pack` begins with [`TAG`]; beside it `render.pack.from` says `<BLAKE3 of the exe> <card kind> <VERSION> <bytes>`, and
+//!   `render.pack.key` what it was made with (`csr_pack::key`: our translator's digest, its switches, the card);
 //! - the work goes on in `making\render.pack-<VERSION>-<first 16 of the build>`, kept across stops, gone when the pack is whole;
 //! - the pack gets its name only when it is whole (`render.pack.part` first).
 //!
@@ -19,13 +21,17 @@ const SPARE: u64 = 1 << 30;
 /// The programs that could not be made, each with its reason (only told: the pack is as good without it).
 const MISSING: &str = "render.pack.missing.txt";
 
-/// `<BLAKE3 hex of the exe> <card kind>`.
-pub fn build(exe_blake3: &str, card: csr_refpack::Card) -> String {
-    format!("{exe_blake3} {card}")
+/// `<BLAKE3 hex of the exe> <card kind>`, the kind by maker and lanes (`amd-64`).
+pub fn build(exe_blake3: &str, card: csr_pack::Card) -> String {
+    format!("{exe_blake3} {}", crate::card::short(card))
 }
 
 fn note(folder: &Path) -> PathBuf {
     folder.join(format!("{FILE}.from"))
+}
+
+fn key_file(folder: &Path) -> PathBuf {
+    folder.join(format!("{FILE}.key"))
 }
 
 fn work(folder: &Path, build: &str) -> PathBuf {
@@ -53,19 +59,25 @@ fn from(build: &str, bytes: u64) -> String {
 pub enum State {
     Ready,
     Missing,
-    /// Made for another game build, card kind or step version.
+    /// Made for another game build, card kind or step version, or by another translator, its switches or card (`key`).
     Other(String),
-    /// Put there by hand (no note): counted as ready, as the classic program does.
+    /// Put there by hand (no note, and no key or this one): counted as ready, as the classic program does.
     ByHand,
 }
 
-pub fn state(folder: &Path, build: &str) -> State {
+/// The state of the pack in `folder` for `build`, made with `key` (`csr_pack::key`).
+pub fn state(folder: &Path, build: &str, key: &str) -> State {
     let Some(bytes) = whole(&folder.join(FILE)) else {
         return State::Missing;
     };
+    let keyed = std::fs::read_to_string(key_file(folder)).ok().map(|k| k.trim().to_owned());
+    let key_fits = keyed.as_deref() == Some(key.trim());
+    let made_by = || keyed.clone().unwrap_or_else(|| "no render.pack.key".to_owned());
     match std::fs::read_to_string(note(folder)) {
-        Err(_) => State::ByHand,
-        Ok(n) if n.trim() == from(build, bytes) => State::Ready,
+        Err(_) if keyed.is_none() || key_fits => State::ByHand,
+        Err(_) => State::Other(made_by()),
+        Ok(n) if n.trim() == from(build, bytes) && key_fits => State::Ready,
+        Ok(n) if n.trim() == from(build, bytes) => State::Other(made_by()),
         Ok(n) => State::Other(n.trim().to_owned()),
     }
 }
@@ -106,10 +118,11 @@ pub fn make(
     game_folder: &Path,
     folder: &Path,
     build: &str,
-    card: csr_refpack::Card,
+    card: csr_pack::Card,
     threads: usize,
 ) -> Result<String, String> {
-    if state(folder, build) == State::Ready {
+    let key = csr_pack::key(card);
+    if state(folder, build, &key) == State::Ready {
         return Ok("render.pack is ready".into());
     }
     let work = work(folder, build);
@@ -133,7 +146,7 @@ pub fn make(
         let _ = std::fs::remove_dir_all(other);
     }
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let containers = csr_refpack::of_game(game_folder, threads)
+    let containers = csr_pack::of_game(game_folder, threads)
         .map_err(|e| format!("reading the game's shaders: {e}"))?;
     if containers.is_empty() {
         return Err("the game's files hold no shaders that can be read".into());
@@ -146,7 +159,7 @@ pub fn make(
         }
     };
     let part = folder.join(format!("{FILE}.part"));
-    let went = csr_refpack::make(&containers, card, &work, &part, threads, &|_| Ok(()), &tell)?;
+    let went = csr_pack::make(&containers, card, &work, &part, threads, &|_| Ok(()), &tell)?;
     let made: usize = went.made.iter().sum();
     if made == 0 {
         return Err(format!(
@@ -161,14 +174,18 @@ pub fn make(
         .open(&part)
         .and_then(|f| f.sync_all())
         .map_err(|e| format!("{}: {e}", part.display()))?;
-    // (The old note goes first: a pack without one counts as whole, which it is.)
-    match std::fs::remove_file(note(folder)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("the note of the pack before: {e}"));
+    // (The old note and key go first: a pack without them counts as whole, which it is.)
+    for old in [note(folder), key_file(folder)] {
+        match std::fs::remove_file(&old) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", old.display()));
+            }
+            _ => {}
         }
-        _ => {}
     }
     std::fs::rename(&part, &to).map_err(|e| format!("writing {}: {e}", to.display()))?;
+    let _ = std::fs::remove_file(folder.join(format!("{FILE}.part.key")));
+    std::fs::write(key_file(folder), &key).map_err(|e| format!("the key of the pack: {e}"))?;
     std::fs::write(note(folder), from(build, bytes))
         .map_err(|e| format!("the note of the pack: {e}"))?;
     let _ = std::fs::remove_dir_all(&work);
@@ -194,30 +211,25 @@ mod tests {
         let d = std::env::temp_dir().join(format!("csr-starter-pack-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let amd = build(
-            "ab".repeat(32).as_str(),
-            csr_refpack::Card {
-                nvidia: false,
-                amd: true,
-                lanes: 64,
-            },
-        );
-        let nv = build(
-            "ab".repeat(32).as_str(),
-            csr_refpack::Card {
-                nvidia: true,
-                amd: false,
-                lanes: 32,
-            },
-        );
-        assert_eq!(state(&d, &amd), State::Missing);
+        let card: csr_pack::Card = "amd-64-rdna2".parse().unwrap();
+        let amd = build("ab".repeat(32).as_str(), card);
+        let nv = build("ab".repeat(32).as_str(), csr_pack::Card::NVIDIA);
+        assert!(amd.ends_with(" amd-64"), "{amd}");
+        let key = "csr-pack 1 amd-64-rdna2 translator 0123456789abcdef switches [] key 0123";
+        assert_eq!(state(&d, &amd, key), State::Missing);
         std::fs::write(d.join(FILE), [&TAG[..], &[0; 8]].concat()).unwrap();
-        assert_eq!(state(&d, &amd), State::ByHand);
+        assert_eq!(state(&d, &amd, key), State::ByHand);
         std::fs::write(note(&d), from(&amd, 16)).unwrap();
-        assert_eq!(state(&d, &amd), State::Ready);
-        assert!(matches!(state(&d, &nv), State::Other(_)));
+        assert!(matches!(state(&d, &amd, key), State::Other(_)), "a pack of another maker, without our key, is made again");
+        std::fs::write(key_file(&d), format!("{key}\n")).unwrap();
+        assert_eq!(state(&d, &amd, key), State::Ready);
+        assert!(matches!(state(&d, &amd, "csr-pack 1 amd-64-rdna2 translator fedcba9876543210 switches [] key 3210"), State::Other(_)));
+        assert!(matches!(state(&d, &nv, key), State::Other(_)));
+        std::fs::remove_file(note(&d)).unwrap();
+        assert_eq!(state(&d, &amd, key), State::ByHand);
+        assert!(matches!(state(&d, &amd, "csr-pack 1 amd-64-rdna2 translator fedcba9876543210 switches [] key 3210"), State::Other(_)));
         std::fs::write(d.join(FILE), b"NOTAPACK").unwrap();
-        assert_eq!(state(&d, &amd), State::Missing);
+        assert_eq!(state(&d, &amd, key), State::Missing);
         assert!(work(&d, &amd).ends_with(format!("making/render.pack-{VERSION}-abababababababab")));
         let _ = std::fs::remove_dir_all(&d);
     }

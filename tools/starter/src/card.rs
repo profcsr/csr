@@ -1,9 +1,10 @@
-//! The kind of card the pack is made for (`csr_refpack::Card`: `amd-64`, `nvidia-32`, ...), from DXGI's list of cards
+//! The kind of card the pack is made for (`csr_pack::Card`: `nvidia-32`, `amd-64-rdna2`, ...), from DXGI's list of cards
 //! alone: no Direct3D device is made here, so the starter cannot upset a driver. The card is the one the native program
 //! takes: Windows' first for high performance, or `HUSTLER_ADAPTER=#n` (the player's choice, from 1), software ones left out.
 //!
 //! The lanes of a wave are not asked (that takes a device): AMD's RDNA cards run waves of 64 at the most, NVIDIA's 32,
-//! as the native program's start finds them on a device. `HUSTLER_PACK_LANES=32` makes an AMD card's pack `amd-32`, as there.
+//! as the native program's start finds them on a device. `HUSTLER_PACK_LANES=32` makes an AMD card's pack `amd-32-<arch>`, as there.
+//! An AMD card's architecture, which our translator's fixes go by, is its device id's, else its name's (as the launcher finds it).
 //! Intel's cards are not supported by csr's native renderer (the csr rule: NVIDIA Turing+ and AMD RDNA only).
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
@@ -87,16 +88,47 @@ pub fn chosen(all: Vec<Found>, asked: Option<&str>) -> Option<Found> {
     all.into_iter().nth(n - 1)
 }
 
-/// The pack kind for a card of this maker. `lanes`: `HUSTLER_PACK_LANES`. Intel: refused.
-pub fn kind(vendor: u32, lanes: Option<&str>) -> Result<csr_refpack::Card, String> {
-    match vendor {
+/// The pack kind for a card of this maker, device and name. `lanes`: `HUSTLER_PACK_LANES`. Intel: refused.
+pub fn kind(vendor: u32, device: u32, name: &str, lanes: Option<&str>) -> Result<csr_pack::Card, String> {
+    let word = match vendor {
         AMD => {
             let lanes = if lanes.is_some_and(|l| l.trim() == "32") { 32 } else { 64 };
-            Ok(csr_refpack::Card { nvidia: false, amd: true, lanes })
+            format!("amd-{lanes}-{}", arch(device, name))
         }
-        NVIDIA => Ok(csr_refpack::Card { nvidia: true, amd: false, lanes: 32 }),
-        INTEL => Err("Intel graphics cards are not supported by the native renderer (the classic renderer is the fallback)".into()),
-        other => Err(format!("a graphics card of maker {other:04x} is not supported by the native renderer")),
+        NVIDIA => "nvidia-32".to_owned(),
+        INTEL => return Err("Intel graphics cards are not supported by the native renderer (the classic renderer is the fallback)".into()),
+        other => return Err(format!("a graphics card of maker {other:04x} is not supported by the native renderer")),
+    };
+    word.parse()
+}
+
+/// An AMD card's architecture by its device id (Navi 21-24 RX 6000, Navi 31-33 RX 7000, Navi 44/48 RX 9000), else by its name
+/// (`RX 6...`, `RX 7...`, `RX 9...`); `other` when neither says.
+pub fn arch(device: u32, name: &str) -> &'static str {
+    match device {
+        0x73A0..=0x73FF | 0x7420..=0x743F => return "rdna2",
+        0x7440..=0x749F => return "rdna3",
+        0x7550..=0x75FF => return "rdna4",
+        _ => {}
+    }
+    let upper = name.to_ascii_uppercase();
+    let series = upper.split("RX ").skip(1).find_map(|rest| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (digits.len() == 4).then(|| digits.as_bytes()[0])
+    });
+    match series {
+        Some(b'6') => "rdna2",
+        Some(b'7') => "rdna3",
+        Some(b'9') => "rdna4",
+        _ => "other",
+    }
+}
+
+/// The kind as the pack's note and the launcher name it: maker and lanes (`amd-64`, `amd-32`, `nvidia-32`).
+pub fn short(card: csr_pack::Card) -> String {
+    match card.maker {
+        csr_pack::Maker::Nvidia => format!("nvidia-{}", card.lanes),
+        csr_pack::Maker::Amd => format!("amd-{}", card.lanes),
     }
 }
 
@@ -106,12 +138,20 @@ mod tests {
 
     #[test]
     fn kinds_by_maker() {
-        assert_eq!(kind(AMD, None).unwrap().to_string(), "amd-64");
-        assert_eq!(kind(AMD, Some("32")).unwrap().to_string(), "amd-32");
-        assert_eq!(kind(AMD, Some("16")).unwrap().to_string(), "amd-64");
-        assert_eq!(kind(NVIDIA, Some("64")).unwrap().to_string(), "nvidia-32");
-        assert!(kind(INTEL, None).is_err());
-        assert!(kind(0x1234, None).is_err());
+        let rx6700 = "AMD Radeon RX 6700 XT";
+        assert_eq!(kind(AMD, 0x73df, rx6700, None).unwrap().to_string(), "amd-64-rdna2");
+        assert_eq!(kind(AMD, 0x73df, rx6700, Some("32")).unwrap().to_string(), "amd-32-rdna2");
+        assert_eq!(kind(AMD, 0x73df, rx6700, Some("16")).unwrap().to_string(), "amd-64-rdna2");
+        assert_eq!(kind(AMD, 0x744c, "AMD Radeon RX 7900 XTX", None).unwrap().to_string(), "amd-64-rdna3");
+        assert_eq!(kind(AMD, 0x7550, "AMD Radeon RX 9070 XT", None).unwrap().to_string(), "amd-64-rdna4");
+        assert_eq!(kind(AMD, 0xffff, "AMD Radeon RX 7600", None).unwrap().to_string(), "amd-64-rdna3");
+        assert_eq!(kind(AMD, 0xffff, "AMD Radeon Graphics", None).unwrap().to_string(), "amd-64-other");
+        assert_eq!(kind(NVIDIA, 0x2484, "NVIDIA GeForce RTX 3070", Some("64")).unwrap().to_string(), "nvidia-32");
+        assert_eq!(short(kind(AMD, 0x73df, rx6700, None).unwrap()), "amd-64");
+        assert_eq!(short(kind(AMD, 0x73df, rx6700, Some("32")).unwrap()), "amd-32");
+        assert_eq!(short(kind(NVIDIA, 0x2484, "", None).unwrap()), "nvidia-32");
+        assert!(kind(INTEL, 0x56a0, "Intel Arc", None).is_err());
+        assert!(kind(0x1234, 0, "", None).is_err());
     }
 
     #[test]

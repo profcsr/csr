@@ -144,6 +144,9 @@ impl State {
                 self.r.why("a structure of a file without its geometry");
             }
             let at = if record == 0 || !rays.on() { None } else { rays.take(rays.sizes_of(record + 0x28)[0]) };
+            if at.is_none() && record != 0 && rays.on() {
+                self.r.why("no memory for a file's structure");
+            }
             put(entry + 0x20, at.unwrap_or(0));
             if at.is_none() {
                 put(entry + 0x18, 0u64);

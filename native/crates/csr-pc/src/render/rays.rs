@@ -28,7 +28,8 @@ use super::views::Mapped;
 use crate::d3d::err;
 use crate::title::get;
 
-/// Addresses for structures; and for what is kept beside them, which programs reach by 32 bits.
+/// Addresses for structures; and for what is kept beside them, which programs reach by 32 bits. Only addresses: memory comes behind what is
+/// dealt out of them, by the block ([`Field`]). A structure there is no room for is counted (gate G2).
 const SPAN: u64 = 2 << 30;
 const POOL: u64 = 4 << 30;
 /// "Nowhere", where a program looks for the triangles it hit.
@@ -433,6 +434,18 @@ pub(crate) struct Counts {
     /// What a list that read a structure before its build was recorded took beside it, found too small at the build (a gate's: the list finds
     /// no triangles of what it hits).
     pub(crate) reserved_short: AtomicU64,
+    /// Builds, copies and compactions of the title's that the card did not get as asked: no list of ours to record them in, or a build that
+    /// could not be prepared (its memory, its geometry, or room for the builder's notes). A gate's: what it would have held is not traced.
+    pub(crate) not_built: AtomicU64,
+    /// Structures whose triangles have no room in the pool beside them (a gate's: programs that look a hit up find no triangle).
+    pub(crate) unkept: AtomicU64,
+}
+
+impl Counts {
+    /// Gate G2's count ([`Rays::g2`]).
+    pub(crate) fn g2(&self) -> u64 {
+        [&self.stood_in, &self.unfilled, &self.reserved_short, &self.not_built, &self.unkept].iter().map(|c| c.load(Relaxed)).sum()
+    }
 }
 
 /// See the module.
@@ -800,6 +813,9 @@ impl Rays {
         if t.beside.is_none() && beside != 0 {
             let bytes = if varies { beside + beside / 4 } else { beside };
             t.beside = self.pool.take(bytes).ok().map(|place| (place, bytes));
+            if t.beside.is_none() {
+                self.counts.unkept.fetch_add(1, Relaxed);
+            }
         }
         t.built = Some(built);
         let place = t.beside.map(|(place, _)| place as u32);
@@ -843,6 +859,9 @@ impl Rays {
         let bytes = (t.len / 64 * 4).max(4).next_multiple_of(256);
         t.beside = self.pool.take(bytes).ok().map(|place| (place, bytes));
         t.reserved = t.beside.is_some();
+        if t.beside.is_none() {
+            self.counts.unkept.fetch_add(1, Relaxed);
+        }
         t.beside.map(|(place, _)| place)
     }
 
@@ -881,11 +900,10 @@ impl Rays {
         self.taken().get(&(address - self.structures.va)).map(|t| (t.serial, t.out == Out::Built))
     }
 
-    /// Reads that got the empty one in place of the structure they named, or traced memory nothing went into, or found no triangles beside it
-    /// (gate G2, [`super::gates`]).
+    /// Reads that got the empty one in place of the structure they named, or traced memory nothing went into, or found no triangles beside it;
+    /// builds of the title's the card did not get; structures whose triangles had no room beside them (gate G2, [`super::gates`]).
     pub(crate) fn g2(&self) -> u64 {
-        let c = &self.counts;
-        c.stood_in.load(Relaxed) + c.unfilled.load(Relaxed) + c.reserved_short.load(Relaxed)
+        self.counts.g2()
     }
 
     /// A structure was made smaller: what is kept beside it goes along. (The first one's lists still find it where it was.)
@@ -980,7 +998,7 @@ impl Rays {
              {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; of the reads recorded before \
              a build of theirs went out, {} found it built by the title's order, {} had nothing in front of them (the empty one cloned in first), \
              {} got the empty one in its place, {} found no empty one cloned in, {} found too little kept beside it; {} made smaller that were not \
-             built for it copied whole",
+             built for it copied whole; {} builds the card did not get as asked, {} without room for their triangles beside them",
             n(&c.built),
             n(&c.of_files),
             n(&c.anew),
@@ -1007,6 +1025,8 @@ impl Rays {
             n(&c.unfilled),
             n(&c.reserved_short),
             n(&c.cloned),
+            n(&c.not_built),
+            n(&c.unkept),
         )
     }
 }

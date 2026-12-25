@@ -108,8 +108,13 @@ Our HLSL has no content of the game in it, so its compiled form may be handed ou
 
 ## How it is made
 
-`crates/csr-refpack`, called by the first start (the classic program's `native/programs.rs`) or by itself:
-`make-pack <the game's folder> <render.pack> [--check] [--against <a pack>]`.
+The player's pack is made by our translator (`tools/pack/crates/csr-translator`) through `crates/csr-pack`: `csr-pack.exe`, or the release's
+starter (`tools/starter`, `csr-starter prepare`), which links the same crate and makes the same pack with the same key (`render.pack.key`): every
+program translated, no loop cap (gate G4), the group base for dispatches past 65,535 groups in x, `LARP_KILLS_GO_ON=all` for `amd-64-rdna2`.
+
+The reference maker below, `crates/csr-refpack` (`make-pack <the game's folder> <render.pack> [--check] [--against <a pack>]`), is for comparing
+only: its converter `csr-shader` cuts loops short (pixel 128, vertex and mesh 256, compute 4,096 passes) and has none of our fixes. Nothing of a
+release runs it.
 
 1. Every container out of the game's files (`csr-archive`).
 2. Each through `csr-shader` with the renderer's heap (`set_view_heap_limit(999_999)`, `set_view_title_limit(606_782)`), constants at root views, no

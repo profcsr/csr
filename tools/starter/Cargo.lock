@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "csr-archive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "csr-shader",
@@ -63,17 +63,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "csr-refpack"
-version = "0.1.0"
+name = "csr-pack"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "csr-archive",
  "csr-shader",
+ "csr-translator",
 ]
 
 [[package]]
 name = "csr-shader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "csr-tracy",
@@ -87,13 +88,24 @@ name = "csr-starter"
 version = "0.2.0"
 dependencies = [
  "blake3",
- "csr-refpack",
+ "csr-pack",
  "windows",
 ]
 
 [[package]]
 name = "csr-tracy"
-version = "0.1.0"
+version = "0.2.0"
+
+[[package]]
+name = "csr-translator"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "csr-tracy",
+ "thiserror",
+ "windows-sys",
+ "zlib-rs",
+]
 
 [[package]]
 name = "find-msvc-tools"

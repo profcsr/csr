@@ -1,13 +1,16 @@
 //! The gates' line: every 5 s, how often in that time the renderer did less than the title asked, or out of its order (larp's `gates.rs`, the
 //! "gates 0" bar). Its counts are the renderer's own, kept where each thing happens; this only reads them and says what changed.
 //!
-//! - **G1, draws wait for their pipelines**: draws and dispatches left out (of those, the dispatches the engine had no pipeline object for
-//!   yet, those whose pipeline was not there in time, those whose pipeline failed), and pipelines left out because the driver's compiler
-//!   crashed. (Draws whose pipeline object has no pipeline yet the engine's own draw leaves out: told beside, not counted.)
+//! - **G1, draws wait for their pipelines**: draws and dispatches left out (of those, the ones without the engine's pipeline object, those
+//!   whose pipeline was not there in time, those whose pipeline failed), and pipelines left out because the driver's compiler crashed. A
+//!   dispatch waits for the engine's own pipeline object until it is made, a draw for its pipeline until it is there. (Draws whose pipeline
+//!   object is there and has no pipeline yet the title's own draw leaves out, by its test of the object's pipeline for none at +0xBFDDB:
+//!   told beside, not counted, as the console does not draw them either.)
 //! - **G2, structures for rays built before they are used**: reads of structures named before a build of theirs went out that got the empty one
 //!   in their place all the same (`LARP_RT_EARLY_STAND_IN`, memory too small for it), that found no empty one cloned in, or too little kept
-//!   beside it; and structures that could not be built, made smaller, or have no memory of ours. (Reads that the title's order puts before
-//!   any build of their structure trace an empty one cloned in first, as never built: they are told beside, not counted.)
+//!   beside it; builds of the title's the card did not get as asked (whatever stopped them); structures that could not be made smaller, have
+//!   no memory of ours, or no room for their triangles beside them. (Reads that the title's order puts before any build of their structure
+//!   trace an empty one cloned in first, as never built: they are told beside, not counted.)
 //! - **G3, no waits passed**: frames that did without waiting for lists that were begun and never sent, and textures that work done only once read
 //!   before their bytes came, and blocks of the rings (views of draws, tables' words, indirect records) taken again while a list may still read
 //!   them. (Blocks passed over as a list may read them are told beside: waits for the card, not counted.)
@@ -50,16 +53,22 @@ pub(crate) struct Sample {
     pub(crate) snapshot_stale: u64,
 }
 
-/// The "why"s of [`Renderer::why`] that are a gate's.
+/// The "why"s of [`Renderer::why`] that are a gate's. (Builds that could not be prepared are counted where they fail, whatever the reason:
+/// [`super::rays::Counts::not_built`].)
 pub(crate) const G2_WHYS: [&str; 7] = [
     "a structure to be made smaller that was never built, or has no memory of ours",
     "a structure to be made smaller that was not built for it",
     "a structure for rays where none has memory",
-    "a structure without memory of ours",
-    "a structure that takes more than its memory",
-    "a structure whose instances are nowhere",
-    "a structure whose triangles are nowhere",
+    "no memory for a structure",
+    "no memory behind a structure",
+    "a structure of a file without its geometry",
+    "no memory for a file's structure",
 ];
+
+/// A "why" that is counted however many others there are ([`Renderer::why`] keeps a few hundred kinds).
+pub(crate) fn always_counted(why: &str) -> bool {
+    G2_WHYS.contains(&why)
+}
 pub(crate) const NO_BASE: &str = "an indirect dispatch that may ask more than 65,535 groups, of a program without a group base";
 pub(crate) const MESH: &str = "a mesh draw of more than 65,535 groups";
 
@@ -139,7 +148,7 @@ impl Sample {
         let [t1, t2, t3, t4] = total.gates();
         format!(
             "runtime gates over {} frames: G1 {g1}, G2 {g2}, G3 {g3}, G4 {g4} (since the start G1 {t1}, G2 {t2}, G3 {t3}, G4 {t4}); G1 draws and \
-             dispatches left out {} ({} dispatches without the engine's pipeline object, {} whose pipeline was late, {} whose pipeline failed), pipelines \
+             dispatches left out {} ({} draws and dispatches without the engine's pipeline object, {} whose pipeline was late, {} whose pipeline failed), pipelines \
              left out for the compiler's crash {}; G2 reads that got the empty one in place of their structure or traced memory nothing went \
              into {}, structures not built, not made smaller or without memory {} (named before a build of theirs went out {}: found it built \
              by the title's order {}, before any build of it {}); G3 frames \
@@ -147,7 +156,7 @@ impl Sample {
              {}); G4 dispatches over 65,535 groups run as \
              asked {} (of them mesh draws {}), indirect ones without a group base {}; beside them, records written while a list that read them \
              where they are may not have run yet {}, written while a list that read a copy of them may not have run yet {} (snapshot_stale; read \
-             where they are from then on), draws the engine leaves out itself as their pipeline object has none yet {}",
+             where they are from then on), draws the title's own draw leaves out as their pipeline object has none yet {}",
             self.frames,
             self.left_out,
             self.not_made,
@@ -219,5 +228,38 @@ mod tests {
         assert!(line.contains("may not have run yet 3 (snapshot_stale;"), "{line}");
         // Counts never go back; a renderer begun anew is not taken for less than nothing.
         assert_eq!(before.since(&now).gates(), [0; 4]);
+    }
+
+    #[test]
+    fn every_way_a_structure_goes_missing_counts_in_g2() {
+        let c = super::super::rays::Counts::default();
+        assert_eq!(c.g2(), 0);
+        for (n, counter) in [&c.stood_in, &c.unfilled, &c.reserved_short, &c.not_built, &c.unkept].into_iter().enumerate() {
+            counter.fetch_add(1, Relaxed);
+            assert_eq!(c.g2(), n as u64 + 1);
+        }
+        // Told beside, not counted: the title's own order.
+        c.ordered.fetch_add(5, Relaxed);
+        c.unbuilt.fetch_add(5, Relaxed);
+        assert_eq!(c.g2(), 5);
+        // The memory and the file's structures: counted however many other kinds there are.
+        for why in ["no memory for a structure", "no memory behind a structure", "a structure of a file without its geometry", "no memory for a file's structure"] {
+            assert!(always_counted(why), "{why}");
+        }
+        assert!(!always_counted("a list of the engine's went before ours was ended"));
+        let mut unique = G2_WHYS.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), G2_WHYS.len());
+    }
+
+    #[test]
+    fn g1_holds_every_draw_and_dispatch_left_out_and_not_those_the_title_leaves_out_itself() {
+        // Left out holds those without the engine's pipeline object (`not_made`): G1. Draws the title's own draw leaves out: beside.
+        let s = Sample { left_out: 3, not_made: 2, skipped: 40, crashed: 1, ..Sample::default() };
+        assert_eq!(s.gates()[0], 4);
+        let line = s.line(&s);
+        assert!(line.contains("G1 draws and dispatches left out 3 (2 draws and dispatches without the engine's pipeline object,"), "{line}");
+        assert!(line.contains("draws the title's own draw leaves out as their pipeline object has none yet 40"), "{line}");
     }
 }

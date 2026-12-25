@@ -67,7 +67,8 @@ pub(crate) fn over(groups: [u32; 3]) -> bool {
 
 /// `HUSTLER_INDIRECT_SPLIT`: whether dispatches of more groups than Direct3D runs are run in parts that it does. `0`/`off`: never; `1`/`on`:
 /// those of a program with a group-base word, and of the indirect ones those of the programs known to ask so many; `all`: every indirect one
-/// of a program with a group-base word too. Unset: `on` on AMD's cards, `off` elsewhere.
+/// of a program with a group-base word too. Unset: `on` on every card (gate G4: every group runs once, as on the console; Direct3D leaves what
+/// a driver does past 65,535 undefined).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Split {
     Off,
@@ -75,13 +76,11 @@ pub(crate) enum Split {
     All,
 }
 
-pub(crate) fn split_of(asked: Option<&str>, amd: bool) -> Split {
+pub(crate) fn split_of(asked: Option<&str>) -> Split {
     match asked.map(str::trim) {
         Some("0" | "off") => Split::Off,
-        Some("1" | "on") => Split::On,
         Some("all") => Split::All,
-        _ if amd => Split::On,
-        _ => Split::Off,
+        _ => Split::On,
     }
 }
 
@@ -131,10 +130,14 @@ pub(crate) const OVER: [u64; 20] = [
     0xe4a9_f58e_3acf_cf7b, // ProjDecalResolve_Scalarized
 ];
 
-/// `HUSTLER_INDIRECT_PARTS`: the parts of an indirect dispatch that is split, 2 to 16 (unset: 4, 262,140 groups in x, which covers every
-/// record seen at 2160p). A record of more runs its first so many groups and is told: raise it then.
+/// The most parts of a split indirect dispatch: the split pass writes that many records (`shaders/indirect.hlsl`, `numthreads(16, 1, 1)`).
+pub(crate) const MOST_PARTS: u32 = 16;
+
+/// `HUSTLER_INDIRECT_PARTS`: the parts of an indirect dispatch that is split, 2 to [`MOST_PARTS`] (unset: 16, 1,048,560 groups in x: eight
+/// times the most of any record seen at 2160p, 130,680, and as many as the pass writes). A record of more runs its first so many groups and is
+/// told (gate G4 counts it).
 pub(crate) fn parts_of(asked: Option<&str>) -> u32 {
-    asked.and_then(|a| a.trim().parse::<u32>().ok()).unwrap_or(4).clamp(2, 16)
+    asked.and_then(|a| a.trim().parse::<u32>().ok()).unwrap_or(MOST_PARTS).clamp(2, MOST_PARTS)
 }
 
 /// `HUSTLER_INDIRECT_GUARD` (for finding out; slow, a pass a call): `count` copies every indirect record as it is into the card's own memory
@@ -424,16 +427,18 @@ mod tests {
     }
 
     #[test]
-    fn splits_are_on_for_amd_unless_asked_otherwise() {
-        assert_eq!((split_of(None, true), split_of(None, false)), (Split::On, Split::Off));
-        assert_eq!((split_of(Some("0"), true), split_of(Some("1"), false), split_of(Some("all"), false)), (Split::Off, Split::On, Split::All));
+    fn splits_are_on_for_every_card_unless_asked_otherwise() {
+        assert_eq!(split_of(None), Split::On, "every card, by default");
+        assert_eq!((split_of(Some("0")), split_of(Some("off")), split_of(Some("1")), split_of(Some("all"))), (Split::Off, Split::Off, Split::On, Split::All));
+        assert_eq!((parts_of(None), parts_of(Some("4")), parts_of(Some("1")), parts_of(Some("99"))), (16, 4, 2, 16));
+        assert!(u64::from(parts_of(None)) * u64::from(MOST) >= 8 * 130_680);
     }
 
     #[test]
     fn the_programs_split_are_sorted_and_only_those_unless_all_are_asked() {
         assert!(OVER.windows(2).all(|w| w[0] < w[1]), "OVER must be sorted for its binary search");
-        assert_eq!((parts_of(None), parts_of(Some("1")), parts_of(Some("8")), parts_of(Some("99")), parts_of(Some("x"))), (4, 2, 8, 16, 4));
-        assert!(SPLIT_BYTES >= 12 * 16 && SPLIT_BYTES % 16 == 0 && SCRATCH_PIECE >= SPLIT_BYTES, "16 parts at most, on 16 bytes, in a piece");
+        assert_eq!((parts_of(None), parts_of(Some("1")), parts_of(Some("8")), parts_of(Some("99")), parts_of(Some("x"))), (16, 2, 8, 16, 16));
+        assert!(SPLIT_BYTES >= 12 * u64::from(MOST_PARTS) && SPLIT_BYTES % 16 == 0 && SCRATCH_PIECE >= SPLIT_BYTES, "16 parts at most, on 16 bytes, in a piece");
     }
 
     #[test]

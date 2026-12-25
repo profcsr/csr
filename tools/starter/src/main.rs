@@ -5,11 +5,11 @@
 //! csr-starter card                                         the card the native program takes, and its pack kind
 //! csr-starter status  --game <folder> --native <folder>    ready=yes|no and why (exit 0 ready, 3 not ready)
 //! csr-starter prepare --game <folder> --native <folder>    the PC program, then render.pack (resumable)
-//!                     [--card amd-64|amd-32|nvidia-32] [--threads n] [--name <version name>]
+//!                     [--card nvidia-32|amd-64-rdna2|amd-32-rdna3|...] [--threads n] [--name <version name>]
 //! ```
 //!
 //! It reads the game's folder and writes only into the native folder. The title's executable is found from the
-//! title's own manifest ([`title`]). Compiling the pipelines is the native program's own step
+//! title's own manifest ([`title`]). The pack is our translator's, as `csr-pack.exe` makes it ([`pack`]). Compiling the pipelines is the native program's own step
 //! (`HUSTLER_PC_RENDER_COMPILE`), which `prepare-if-needed-native.ps1` runs after this.
 //!
 //! The classic program's start does the same; this one has none of its network, zip or settings
@@ -55,33 +55,22 @@ fn parse(mut rest: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(a)
 }
 
-/// The card's pack kind: `--card`, else the card the native program takes.
-fn kind(asked: Option<&str>) -> Result<(csr_refpack::Card, String), String> {
-    if let Some(asked) = asked {
-        let k: csr_refpack::Card = asked
-            .parse()
-            .map_err(|()| format!("--card {asked}: amd-64, amd-32 or nvidia-32"))?;
-        if !k.amd && !k.nvidia {
-            return Err("--card: the native renderer supports AMD and NVIDIA cards only".into());
+/// The card's pack kind: `--card`, else the card the native program takes. Then the switch of the pixel programs whose killed
+/// lanes go on (`LARP_KILLS_GO_ON`) is set for that kind as `csr-pack` sets it, before the translator reads its switches.
+fn kind(asked: Option<&str>) -> Result<(csr_pack::Card, String), String> {
+    let (k, card) = match asked {
+        Some(asked) => (asked.parse().map_err(|why| format!("--card {asked}: {why}"))?, "asked".to_owned()),
+        None => {
+            let found = card::chosen(card::cards()?, switch("ADAPTER").as_deref()).ok_or("there is no graphics card")?;
+            let k = card::kind(found.vendor, found.device, &found.name, switch("PACK_LANES").as_deref())?;
+            (k, format!("{} ({:04x}:{:04x}, {} MiB)", found.name, found.vendor, found.device, found.memory_mib))
         }
-        return Ok((k, "asked".into()));
+    };
+    if let Some(value) = csr_pack::kills_go_on_for(k, None, std::env::var(csr_pack::KILLS_GO_ON).ok().as_deref()) {
+        // SAFETY: once, before any thread of ours is started and before the translator reads its switches.
+        unsafe { std::env::set_var(csr_pack::KILLS_GO_ON, value) };
     }
-    let found = card::chosen(
-        card::cards()?,
-        switch("ADAPTER").as_deref(),
-    )
-    .ok_or("there is no graphics card")?;
-    let k = card::kind(
-        found.vendor,
-        switch("PACK_LANES").as_deref(),
-    )?;
-    Ok((
-        k,
-        format!(
-            "{} ({:04x}:{:04x}, {} MiB)",
-            found.name, found.vendor, found.device, found.memory_mib
-        ),
-    ))
+    Ok((k, card))
 }
 
 fn folders(a: &Args) -> Result<(title::Title, &Path, PathBuf), String> {
@@ -129,9 +118,12 @@ fn status(a: &Args) -> Result<bool, String> {
     let (k, card) = kind(a.card.as_deref())?;
     let b = pack::build(&exe_blake3(&t.exe)?, k);
     let program = native.join(program::PROGRAM).is_file();
-    let pack = pack::state(native, &b);
+    let key = csr_pack::key(k);
+    let pack = pack::state(native, &b, &key);
     println!("card={card}");
-    println!("kind={k}");
+    println!("kind={}", card::short(k));
+    println!("made-for={k}");
+    println!("made-with={key}");
     println!("build={}", b.split(' ').next().unwrap_or_default());
     println!("program={}", if program { "present" } else { "missing" });
     println!(
@@ -180,7 +172,7 @@ fn main() -> ExitCode {
         match what.as_str() {
             "card" => {
                 for (n, c) in card::cards()?.iter().enumerate() {
-                    let k = card::kind(c.vendor, switch("PACK_LANES").as_deref()).map_or_else(|why| format!("unsupported: {why}"), |k| k.to_string());
+                    let k = card::kind(c.vendor, c.device, &c.name, switch("PACK_LANES").as_deref()).map_or_else(|why| format!("unsupported: {why}"), |k| k.to_string());
                     println!("#{} {} ({:04x}:{:04x}, {} MiB): {k}", n + 1, c.name, c.vendor, c.device, c.memory_mib);
                 }
                 Ok(0)
@@ -235,8 +227,11 @@ mod tests {
 
     #[test]
     fn asked_kinds() {
-        assert_eq!(kind(Some("amd-64")).unwrap().0.to_string(), "amd-64");
+        assert_eq!(kind(Some("amd-64")).unwrap().0.to_string(), "amd-64-other");
+        assert_eq!(kind(Some("amd-32-rdna3")).unwrap().0.to_string(), "amd-32-rdna3");
+        assert_eq!(kind(Some("nvidia-32")).unwrap().0.to_string(), "nvidia-32");
         assert!(kind(Some("other-32")).is_err());
+        assert!(kind(Some("nvidia-64")).is_err());
         assert!(kind(Some("x")).is_err());
     }
 }
