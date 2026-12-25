@@ -1,0 +1,1381 @@
+//! The native PC program (`bin\csr.exe`): where it is, its environment, and
+//! the words of its log the launcher reads.
+//!
+//! The program is the native engine with csr's ports; it reads its own
+//! `HUSTLER_*` switches ([`ENGINE_PREFIX`]), larp's ported `LARP_*` ones and
+//! csr's `CSR_*` ones.
+//! Every name the launcher depends on is a constant here, so a rename in the
+//! program is one line in this file.
+//!
+//! Rules:
+//! - csr's defaults are a console preset (`HUSTLER_CONSOLE`): the title's own
+//!   resolution and upscaler, no frame generation. The player's own daily
+//!   choices are his profile (`config::profile`), set only while it is on.
+//! - What is never on is said explicitly: no mods, no update check, nothing
+//!   owned that was not bought.
+//! - An option that is off sets nothing.
+//! - Never compile while playing: the launcher runs the compile-only mode
+//!   (`HUSTLER_PC_RENDER_COMPILE`) first whenever the program, its library,
+//!   its pack, the driver or a shader-keyed switch changed.
+
+use std::path::{Path, PathBuf};
+
+use crate::config::profile::{RowChange, RowFile};
+use crate::config::{Choice, Controls, Overlay, Prompts, Settings};
+use crate::engine::ini::IniDoc;
+use crate::paths::Layout;
+use crate::system::CpuTier;
+
+/// The program's name.
+pub const PROGRAMS: [&str; 1] = ["csr.exe"];
+/// The library the program starts in, beside it (same order as [`PROGRAMS`]).
+pub const LIBRARIES: [&str; 1] = ["csr_native.dll"];
+/// The translated programs the renderer draws with, beside the program.
+pub const PACK: &str = "render.pack";
+/// The offline starter beside the program: it makes the PC program and
+/// `render.pack` from the player's own game files (`status`, `prepare`).
+/// It reads the game's folder, writes only into the program's, and never
+/// downloads anything.
+pub const STARTER: &str = "csr-starter.exe";
+/// The native workspace's own tool the PC program is made with
+/// (`<tool> pc-program <the game's exe> <bin\csr.exe>`).
+pub const TOOLS: [&str; 1] = ["csr-native.exe"];
+/// csr's own pack maker beside the program: `render.pack` made by our
+/// translator (larp's AMD and NVIDIA shader fixes), with its key in
+/// `render.pack.key`. When it is there it makes the pack, not the starter.
+pub const PACKER: &str = "csr-pack.exe";
+/// What a pack of csr-pack was made with (`csr-pack <n> <card> translator
+/// <digest> switches [...] key <hex>`), beside the pack.
+pub const PACK_KEY: &str = "render.pack.key";
+/// The starter's note of the game build a pack is for: `<BLAKE3 of the
+/// game's exe> <kind> <step> <bytes>`.
+pub const PACK_NOTE: &str = "render.pack.from";
+/// The step version the starter writes in [`PACK_NOTE`] (its `pack.rs`
+/// `VERSION`). The launcher reads the note by build, kind and bytes alone.
+pub const PACK_STEP: u32 = 4;
+/// The programs a pack has none of, each with its reason (only told).
+pub const PACK_MISSING: &str = "render.pack.missing.txt";
+/// The engine's own list of the pipelines it creates, beside the program.
+pub const PIPELINES: &str = "render.pipelines";
+/// The compile-only run's log, as the build's own scripts name it.
+pub const PREPARE_LOG: &str = "csr-prepare.log";
+/// The D3D12 runtime the program loads from beside it (`D3D12\D3D12Core.dll`).
+pub const D3D12_CORE: [&str; 2] = ["D3D12", "D3D12Core.dll"];
+/// The program's own home folder under `%LOCALAPPDATA%` (its data, cache,
+/// settings and logs when no folder is named).
+pub const HOME: &str = "csr";
+/// The program's settings file and its menu's own file, in `data\<title id>`.
+pub const SETTINGS_FILE: &str = "settings.ini";
+pub const MENU_FILE: &str = "menu_style.ini";
+/// The program's frame-time file switch (larp's `LARP_FRAME_TIMES` format:
+/// present intervals). Set for play; a program that writes it gets every
+/// frame scored, one that does not leaves the 5-second figures.
+pub const FRAME_TIMES: &str = "LARP_FRAME_TIMES";
+
+/// The compile-only mode: every pipeline is compiled, then the program
+/// exits. Its value is the number of threads; `1` is "all but two".
+pub const COMPILE: &str = "HUSTLER_PC_RENDER_COMPILE";
+/// The log's file (the program writes it itself, replacing the last one).
+pub const LOG_FILE: &str = "HUSTLER_LOG_FILE";
+
+/// The prefix of the engine's own switches (`HUSTLER_...`: in the
+/// launcher's code, the profile's keys in `csr.ini`, share codes and the
+/// program's environment alike).
+pub const ENGINE_PREFIX: &str = "HUSTLER_";
+
+/// Prefixes of the variables a start clears from the launcher's own
+/// environment, so only csr's choices apply.
+pub const CLEARED_PREFIXES: [&str; 3] = ["HUSTLER_", "LARP_", "CSR_"];
+
+/// Log words (see the program's `render/prepare.rs`, `render/gates.rs`,
+/// `render/driver.rs`, `render/fgskip.rs`, `render/submit.rs`, `session.rs`).
+pub mod words {
+    /// The renderer's target in the log (`csr_gpu::host`, or `csr::host`).
+    pub const HOSTS: [&str; 2] = ["csr_gpu::host: ", "csr::host: "];
+    /// Every few seconds while compiling: `compiling before play: 120 of 900
+    /// compiled in 1.2 minutes, 14 % of the work (...)`.
+    pub const PROGRESS: &str = "compiling before play: ";
+    /// The compile-only run's last line when every pipeline is compiled.
+    pub const ALL_COMPILED: &str = "every pipeline is compiled and there is nothing else to do";
+    /// Its last line when it stopped before.
+    pub const NOT_ALL_COMPILED: &str = "not every pipeline is compiled";
+    /// The card's device is lost.
+    pub const DEVICE_GONE: &str = "device is gone";
+    /// In a progress line: `<n> of <all> were there` (compiled before).
+    pub const WERE_THERE: &str = " were there";
+    /// A first start on a PC with no list yet: only compute is compiled.
+    pub const NO_LIST_YET: &str = "no list of the engine's pipelines is there yet";
+    /// AMD's driver lost what the kept pipelines name (`render/amdcache.rs`):
+    /// the next start must compile everything again before play.
+    pub const AMD_CACHE_LOST: &str =
+        "the driver's own cache no longer has what the kept pipelines name";
+    /// Windows' Developer Mode lets programs turn the driver's shader cache off.
+    pub const DEVELOPER_MODE: &str = "Developer Mode is on";
+    /// Every 5 s: `runtime gates over N frames: G1 n, G2 n, G3 n, G4 n (since
+    /// the start G1 n, G2 n, G3 n, G4 n); ...`.
+    pub const GATES: &str = "runtime gates over ";
+    /// Frame generation's receipts: `FGASSOC_SUMMARY presents=... ; shown:
+    /// real=n shown_generated=n dropped_generated=n no_receipt=n`.
+    pub const FG: &str = "FGASSOC_SUMMARY ";
+}
+
+/// The program to start: the configured one, or the first of [`PROGRAMS`]
+/// in `bin\` (the first name when none is there yet).
+pub fn program(settings: &Settings, layout: &Layout) -> PathBuf {
+    if !settings.native_engine_is_auto() {
+        return layout.resolve(&settings.native_engine);
+    }
+    let bin = layout.bin();
+    PROGRAMS
+        .iter()
+        .map(|n| bin.join(n))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| bin.join(PROGRAMS[0]))
+}
+
+/// The library beside `program`: the one of the same name family first.
+pub fn library(program: &Path) -> Option<PathBuf> {
+    let dir = program.parent()?;
+    let name = program
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let first = PROGRAMS.iter().position(|p| *p == name).unwrap_or(0);
+    let order = std::iter::once(first).chain((0..LIBRARIES.len()).filter(|i| *i != first));
+    order.map(|i| dir.join(LIBRARIES[i])).find(|p| p.is_file())
+}
+
+/// The pack beside `program`.
+pub fn pack(program: &Path) -> PathBuf {
+    program
+        .parent()
+        .map(|d| d.join(PACK))
+        .unwrap_or_else(|| PathBuf::from(PACK))
+}
+
+/// The library a start uses: the one beside the program (the first name of
+/// its family when none is there yet).
+pub fn library_target(program: &Path) -> PathBuf {
+    library(program).unwrap_or_else(|| {
+        let dir = program.parent().unwrap_or(Path::new(""));
+        let name = program
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let i = PROGRAMS.iter().position(|p| *p == name).unwrap_or(0);
+        dir.join(LIBRARIES[i])
+    })
+}
+
+/// The fastest CPU tier build of the library this processor runs, when the
+/// release ships them: `<program folder>\cpu\<tier>\<library>`, the highest
+/// tier at or below `cpu`. The launcher copies it beside the program before
+/// a start (as larp's tier builds). `None`: the library beside it runs.
+pub fn tier_library(program: &Path, cpu: CpuTier) -> Option<(PathBuf, CpuTier)> {
+    let dir = program.parent()?;
+    let name = library_target(program).file_name()?.to_owned();
+    CpuTier::ALL
+        .iter()
+        .rev()
+        .filter(|t| **t <= cpu)
+        .map(|t| (dir.join("cpu").join(t.dir_name()).join(&name), *t))
+        .find(|(p, _)| p.is_file())
+}
+
+/// The files whose identity keys prepared pipelines: the program, its
+/// library (the tier build that will be copied in, when there is one), its
+/// pack and the D3D12 runtime beside it (each that is there).
+pub fn identity_files(program: &Path, cpu: CpuTier) -> Vec<PathBuf> {
+    let mut out = vec![program.to_path_buf()];
+    match tier_library(program, cpu) {
+        Some((source, _)) => out.push(source),
+        None => out.extend(library(program)),
+    }
+    let p = pack(program);
+    if p.is_file() {
+        out.push(p);
+    }
+    let core = d3d12_core(program);
+    if core.is_file() {
+        out.push(core);
+    }
+    out
+}
+
+/// The D3D12 runtime beside `program`.
+pub fn d3d12_core(program: &Path) -> PathBuf {
+    let dir = program.parent().unwrap_or(Path::new(""));
+    dir.join(D3D12_CORE[0]).join(D3D12_CORE[1])
+}
+
+/// The program's own home (`%LOCALAPPDATA%\csr`), when Windows names the folder.
+pub fn own_home() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|p| !p.is_empty())
+        .map(|p| PathBuf::from(p).join(HOME))
+}
+
+/// Where the program's data and cache are for these settings: its own home
+/// for the native program kept there (the default), else `None` (the
+/// launcher's folder).
+pub fn home_for(settings: &Settings) -> Option<PathBuf> {
+    (settings.native_data == crate::config::DataHome::Own)
+        .then(own_home)
+        .flatten()
+}
+
+/// One file a build folder should have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildFile {
+    /// The path as shown, inside `bin` (`csr.exe`, `fsr\...`).
+    pub name: &'static str,
+    pub found: bool,
+    /// Play needs it (else it only turns a feature on: FSR, XeSS).
+    pub needed: bool,
+}
+
+/// A build folder, checked: its `bin` and what is in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildCheck {
+    pub bin: PathBuf,
+    pub files: Vec<BuildFile>,
+    /// The program can make `render.pack` on this PC when it is not there.
+    pub can_make_pack: bool,
+}
+
+impl BuildCheck {
+    /// Everything play needs is there (the pack, or the starter to make it).
+    pub fn ok(&self) -> bool {
+        self.files
+            .iter()
+            .all(|f| f.found || !f.needed || (f.name == PACK && self.can_make_pack))
+    }
+    pub fn program(&self) -> PathBuf {
+        self.bin.join(PROGRAMS[0])
+    }
+    /// The files that are missing and needed.
+    pub fn missing(&self) -> Vec<&'static str> {
+        self.files
+            .iter()
+            .filter(|f| !f.found && f.needed && !(f.name == PACK && self.can_make_pack))
+            .map(|f| f.name)
+            .collect()
+    }
+    pub fn has(&self, name: &str) -> bool {
+        self.files.iter().any(|f| f.name == name && f.found)
+    }
+}
+
+/// The files of a build, in `bin`: needed first, then the upscaler and
+/// frame generation libraries.
+pub const BUILD_FILES: &[(&str, bool)] = &[
+    ("csr.exe", true),
+    ("csr_native.dll", true),
+    (PACK, true),
+    ("D3D12\\D3D12Core.dll", true),
+    ("fsr\\amd_fidelityfx_loader_dx12.dll", false),
+    ("fsr\\amd_fidelityfx_upscaler_dx12.dll", false),
+    ("fsr\\amd_fidelityfx_framegeneration_dx12.dll", false),
+    ("xess\\libxess.dll", false),
+    ("xess\\libxess_fg.dll", false),
+    ("xess\\libxell.dll", false),
+];
+
+/// Checks a build folder: one with `bin\csr.exe` (as a build's own folder
+/// is laid out), or a `bin` folder itself.
+pub fn check_build(folder: &Path) -> BuildCheck {
+    let bin = if folder.join(PROGRAMS[0]).is_file() || !folder.join("bin").is_dir() {
+        folder.to_path_buf()
+    } else {
+        folder.join("bin")
+    };
+    let files = BUILD_FILES
+        .iter()
+        .map(|&(name, needed)| BuildFile {
+            name,
+            found: bin.join(name).is_file(),
+            needed,
+        })
+        .collect();
+    BuildCheck {
+        can_make_pack: bin.join(STARTER).is_file(),
+        bin,
+        files,
+    }
+}
+
+/// FSR's libraries for `program`: the `fsr` folder beside it (where the
+/// program looks by itself) or, in an older layout, beside it.
+pub fn fsr_dir(program: &Path) -> Option<PathBuf> {
+    let dir = program.parent()?;
+    [dir.join("fsr"), dir.to_path_buf()]
+        .into_iter()
+        .find(|d| d.join("amd_fidelityfx_loader_dx12.dll").is_file())
+}
+
+/// The starter beside the program.
+pub fn starter(program: &Path) -> PathBuf {
+    program
+        .parent()
+        .map(|d| d.join(STARTER))
+        .unwrap_or_else(|| PathBuf::from(STARTER))
+}
+
+/// The tool the PC program is made with, beside the program (the first of
+/// [`TOOLS`] that is there, else the first name).
+pub fn tool(program: &Path) -> PathBuf {
+    let dir = program.parent().unwrap_or(Path::new(""));
+    TOOLS
+        .iter()
+        .map(|t| dir.join(t))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| dir.join(TOOLS[0]))
+}
+
+/// csr's pack maker beside the program, when it is there.
+pub fn packer(program: &Path) -> Option<PathBuf> {
+    let p = program.parent()?.join(PACKER);
+    p.is_file().then_some(p)
+}
+
+/// The kind of card csr-pack makes the programs for (`nvidia-32`,
+/// `amd-64-rdna2`, `amd-32-rdna3`, ...), from the starter's kind
+/// (`amd-64`, `amd-32`, `nvidia-32`) and its card (`<name> (vendor:device,
+/// MiB)`). An AMD card's architecture is its device id's, else its name's
+/// (RX 6000 RDNA 2, RX 7000 RDNA 3, RX 9000 RDNA 4). `None`: not a card
+/// csr's native renderer supports (RX 5000 and older, Intel, others).
+pub fn pack_card(kind: &str, card: &str) -> Option<String> {
+    let kind = kind.trim();
+    if kind == "nvidia-32" {
+        return Some(kind.to_string());
+    }
+    let lanes = match kind {
+        "amd-64" => 64,
+        "amd-32" => 32,
+        _ => return None,
+    };
+    let device = card
+        .rfind('(')
+        .and_then(|i| card[i + 1..].split([',', ')']).next())
+        .and_then(|ids| ids.split_once(':'))
+        .filter(|(v, _)| v.trim().eq_ignore_ascii_case("1002"))
+        .and_then(|(_, d)| u32::from_str_radix(d.trim(), 16).ok());
+    let by_id = device.and_then(|d| match d {
+        // Navi 21-24 (RX 6000).
+        0x73A0..=0x73FF | 0x7420..=0x743F => Some("rdna2"),
+        // Navi 31-33 (RX 7000).
+        0x7440..=0x749F => Some("rdna3"),
+        // Navi 44 and 48 (RX 9000).
+        0x7550..=0x75FF => Some("rdna4"),
+        _ => None,
+    });
+    let name = card.rfind(" (").map_or(card, |i| &card[..i]);
+    let arch = by_id.or(
+        match crate::system::GpuFamily::from_name(crate::system::GpuVendor::Amd, name) {
+            crate::system::GpuFamily::Rdna2 => Some("rdna2"),
+            crate::system::GpuFamily::Rdna3 => Some("rdna3"),
+            crate::system::GpuFamily::Rdna4 => Some("rdna4"),
+            _ => None,
+        },
+    )?;
+    Some(format!("amd-{lanes}-{arch}"))
+}
+
+/// A card kind named by hand (`CSR_PACK_CARD`), when it is one csr-pack
+/// knows.
+pub fn pack_card_asked(word: &str) -> Option<String> {
+    let w = word.trim().to_ascii_lowercase();
+    let ok = w == "nvidia-32"
+        || ["amd-64-", "amd-32-"].iter().any(|p| {
+            w.strip_prefix(p)
+                .is_some_and(|a| matches!(a, "rdna2" | "rdna3" | "rdna4"))
+        });
+    ok.then_some(w)
+}
+
+/// The starter's note of a pack: `<build> <kind> <step> <bytes>`.
+pub fn pack_note(build: &str, kind: &str, bytes: u64) -> String {
+    format!("{build} {kind} {PACK_STEP} {bytes}")
+}
+
+/// Whether a note says the pack of `bytes` is for this game build and kind
+/// (the step version is the starter's own business).
+pub fn pack_note_fits(note: &str, build: &str, kind: &str, bytes: u64) -> bool {
+    let w: Vec<&str> = note.split_whitespace().collect();
+    w.len() == 4
+        && w[0].eq_ignore_ascii_case(build)
+        && w[1] == kind
+        && w[3].parse::<u64>().ok() == Some(bytes)
+}
+
+/// The program's file for menu rows of `file`, in the title's data folder.
+pub fn row_file(title_data: &Path, file: RowFile) -> PathBuf {
+    title_data.join(match file {
+        RowFile::Settings => SETTINGS_FILE,
+        RowFile::Menu => MENU_FILE,
+    })
+}
+
+/// A launcher option whose native part is a row of the program's own files
+/// (as for the profile, a variable would fix the row in the in-game menu).
+#[derive(Clone, Copy, Debug)]
+pub struct OptionRow {
+    pub option: &'static str,
+    pub file: RowFile,
+    /// The `settings.ini` section (empty for the menu's file).
+    pub section: &'static str,
+    pub key: &'static str,
+    /// The row's word while the option is on, and the program's own word.
+    pub on: &'static str,
+    pub off: &'static str,
+}
+
+/// The options written as rows: 16x filtering is the menu's `aniso` row
+/// (`menu_style.ini`; `0` is the engine's own filter), read at the start.
+pub const OPTION_ROWS: &[OptionRow] = &[OptionRow {
+    option: "anisotropy16",
+    file: RowFile::Menu,
+    section: "",
+    key: "aniso",
+    on: "16",
+    off: "0",
+}];
+
+/// The row change for an option turned `on` or off (`None`: not a row).
+pub fn option_row(option: &str, on: bool) -> Option<RowChange> {
+    let r = OPTION_ROWS.iter().find(|r| r.option == option)?;
+    Some((
+        r.file,
+        r.section,
+        r.key,
+        if on { r.on } else { r.off }.to_string(),
+    ))
+}
+
+/// The option rows a start writes: an option on gets its word; one off puts
+/// back the program's own where the file still holds the option's word.
+/// After a session the options follow the files ([`sync_options`]), so a
+/// row at the option's word with the option off was turned off here since.
+fn option_start_rows(
+    settings: &Settings,
+    word: impl Fn(RowFile, &str) -> Option<String>,
+) -> Vec<RowChange> {
+    OPTION_ROWS
+        .iter()
+        .filter_map(|r| {
+            let on = settings.is_on(r.option);
+            let held = word(r.file, r.key).is_some_and(|w| w.trim() == r.on);
+            (on || held).then(|| option_row(r.option, on)).flatten()
+        })
+        .collect()
+}
+
+/// What a start writes into the program's files: the option rows, the
+/// profile's rows (while it is on; written after, so a profile field wins
+/// over an option of the same row), and the intro skipped when the
+/// launcher skips it and the settings file leaves it at the program's own
+/// value. `settings_doc` and `menu_doc` are the files as they are now.
+pub fn start_rows(
+    settings: &Settings,
+    safe: bool,
+    settings_doc: &IniDoc,
+    menu_doc: &IniDoc,
+) -> Vec<RowChange> {
+    let mut out = Vec::new();
+    out.extend(option_start_rows(settings, |file, key| {
+        match file {
+            RowFile::Settings => settings_doc,
+            RowFile::Menu => menu_doc,
+        }
+        .get(key)
+        .map(str::to_string)
+    }));
+    out.extend(settings.profile_rows(safe));
+    if settings.skip_intro && settings_doc.value("skip_intro") == "default" {
+        out.push((RowFile::Settings, "picture", "skip_intro", "on".to_string()));
+    }
+    out
+}
+
+/// Writes row changes into the program's files (each file backed up first,
+/// written atomically, comments kept). Returns whether a file changed.
+pub fn write_rows(title_data: &Path, changes: &[RowChange]) -> std::io::Result<bool> {
+    let mut changed = false;
+    for file in [RowFile::Settings, RowFile::Menu] {
+        let these: Vec<(&str, &str, &str)> = changes
+            .iter()
+            .filter(|(f, ..)| *f == file)
+            .map(|(_, sec, k, v)| (*sec, *k, v.as_str()))
+            .collect();
+        if !these.is_empty() {
+            changed |= crate::engine::ini::apply(&row_file(title_data, file), &these)?;
+        }
+    }
+    Ok(changed)
+}
+
+/// After a session: the profile takes what the program's files say now.
+/// Returns whether the profile changed.
+pub fn sync_profile(settings: &mut Settings, title_data: &Path) -> bool {
+    if !settings.profile_on {
+        return false;
+    }
+    let read = |f| IniDoc::load(&row_file(title_data, f)).unwrap_or_default();
+    let (ini, menu) = (read(RowFile::Settings), read(RowFile::Menu));
+    crate::config::profile::sync_from_rows(&mut settings.profile, |file, key| {
+        match file {
+            RowFile::Settings => &ini,
+            RowFile::Menu => &menu,
+        }
+        .get(key)
+        .map(str::to_string)
+    })
+}
+
+/// After a session: each option written as a row ([`OPTION_ROWS`]) takes
+/// what its row says now (on at its word, off at any other; a file with no
+/// line leaves it), so a change made in the game's menu stays. Returns
+/// whether an option changed.
+pub fn sync_options(settings: &mut Settings, title_data: &Path) -> bool {
+    let mut changed = false;
+    for r in OPTION_ROWS {
+        let doc = IniDoc::load(&row_file(title_data, r.file)).unwrap_or_default();
+        let Some(word) = doc.get(r.key) else {
+            continue;
+        };
+        let on = word.trim() == r.on;
+        if settings.is_on(r.option) != on {
+            settings.set_option(r.option, on);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// What the starter says of the pack (`pack=` of `csr-starter status`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackState {
+    Ready,
+    /// Put there by hand (no note): the program takes it as it is.
+    ByHand,
+    Missing,
+    /// Made for another game build, card kind or step version.
+    Other,
+}
+
+/// `csr-starter status`: the card the program takes, its pack kind, and
+/// whether the PC program and the pack are there for this game build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackStatus {
+    /// The card, as the starter names it (`name (vendor:device, MiB)`).
+    pub card: String,
+    /// The pack kind: `amd-64`, `amd-32` or `nvidia-32`.
+    pub kind: String,
+    pub program: bool,
+    pub pack: PackState,
+    pub ready: bool,
+    /// The BLAKE3 of the game's executable (`build=`): the game build.
+    pub build: String,
+    /// The pack of csr's own maker, when it is beside the program.
+    pub ours: Option<OurPack>,
+}
+
+/// What csr-pack says of the pack beside the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OurPack {
+    /// The card kind it makes programs for (`amd-64-rdna2`).
+    pub card: String,
+    /// The key a pack made now would have (`csr-pack --key`).
+    pub key: String,
+    /// What `render.pack.key` says (`None`: no file).
+    pub file_key: Option<String>,
+    /// What `render.pack.from` says (`None`: no file).
+    pub note: Option<String>,
+}
+
+impl OurPack {
+    /// The pack was made with this translator, these switches and this card.
+    pub fn key_fits(&self) -> bool {
+        self.file_key.as_deref().map(str::trim) == Some(self.key.trim())
+    }
+    /// The 32 hex digits at the end of a key line (`... key <hex>`).
+    pub fn short(key: &str) -> &str {
+        key.trim().rsplit(' ').next().unwrap_or("")
+    }
+}
+
+/// The pack's state with csr's own maker: the starter says whether a whole
+/// pack is there (and the PC program); the key says whether it was made
+/// with this translator, its switches and this card; the note whether it is
+/// for this game build (no note: put there by hand, the key decides).
+pub fn with_ours(mut s: PackStatus, ours: OurPack, bytes: u64) -> PackStatus {
+    if s.pack != PackState::Missing {
+        let note_fits = ours
+            .note
+            .as_deref()
+            .is_none_or(|n| pack_note_fits(n, &s.build, &s.kind, bytes));
+        s.pack = match (ours.key_fits(), note_fits, ours.note.is_some()) {
+            (true, true, true) => PackState::Ready,
+            (true, true, false) => PackState::ByHand,
+            _ => PackState::Other,
+        };
+    }
+    s.ready = s.program && matches!(s.pack, PackState::Ready | PackState::ByHand);
+    s.ours = Some(ours);
+    s
+}
+
+/// Reads `csr-starter status`'s `key=value` lines.
+pub fn status_of(text: &str) -> Option<PackStatus> {
+    let get = |key: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    let pack = match get("pack")? {
+        "ready" => PackState::Ready,
+        "by-hand" => PackState::ByHand,
+        "missing" => PackState::Missing,
+        _ => PackState::Other,
+    };
+    Some(PackStatus {
+        card: get("card").unwrap_or_default().to_string(),
+        kind: get("kind").unwrap_or_default().to_string(),
+        program: get("program")? == "present",
+        pack,
+        ready: get("ready")? == "yes",
+        build: get("build").unwrap_or_default().to_string(),
+        ours: None,
+    })
+}
+
+/// `csr-starter prepare`'s progress line: `pack <done>/<total>`.
+pub fn pack_progress_of(line: &str) -> Option<(u64, u64)> {
+    let (done, total) = line.trim().strip_prefix("pack ")?.split_once('/')?;
+    Some((done.trim().parse().ok()?, total.trim().parse().ok()?))
+}
+
+/// csr-pack's progress (on its error output): `<done> of <all>, <s> s`.
+pub fn packer_progress_of(line: &str) -> Option<(u64, u64)> {
+    let (head, rest) = line.trim().split_once(", ")?;
+    rest.strip_suffix(" s")?.trim().parse::<f64>().ok()?;
+    let (done, all) = head.split_once(" of ")?;
+    Some((done.trim().parse().ok()?, all.trim().parse().ok()?))
+}
+
+/// The compile-only line's `<there> of <wanted> were there` and `<n> cannot be`.
+pub fn there_of(line: &str) -> Option<(u64, u64, u64)> {
+    let at = line.find(words::WERE_THERE)?;
+    let head = &line[..at];
+    let mut w = head.rsplit(' ');
+    let wanted: u64 = w.next()?.parse().ok()?;
+    (w.next()? == "of").then_some(())?;
+    let there: u64 = w.next()?.parse().ok()?;
+    let rest = &line[at + words::WERE_THERE.len()..];
+    let failed = rest
+        .split_once(" cannot be")
+        .and_then(|(h, _)| h.rsplit([' ', ',']).next()?.parse().ok())
+        .unwrap_or(0);
+    Some((there, wanted, failed))
+}
+
+/// What a start in `mode` sets, besides the options (see `env::env_vars`).
+/// `log` is the file the program writes its log to (absolute).
+pub fn base_vars(
+    settings: &Settings,
+    layout: &Layout,
+    program: &Path,
+    log: &Path,
+    prepare: bool,
+    safe: bool,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    let mut set = |k: &str, v: String| env.push((k.to_string(), v));
+    let dir = program
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| layout.bin());
+
+    // Folders: everything in the launcher's folder, nothing in AppData.
+    // The game's folder (that of a chosen executable, when one is set).
+    let game = settings.game_folder();
+    if !game.as_os_str().is_empty() {
+        set("HUSTLER_GAME_DIR", game.display().to_string());
+    }
+    set("HUSTLER_DATA_DIR", layout.data().display().to_string());
+    set("HUSTLER_CACHE_DIR", layout.cache().display().to_string());
+    set(
+        "HUSTLER_PC_RENDER_PACK",
+        pack(program).display().to_string(),
+    );
+    set(LOG_FILE, log.display().to_string());
+    // FSR's DLLs: the program finds its own `fsr` folder; only an older
+    // layout with them beside the program is named.
+    if fsr_dir(program).is_some_and(|d| d == dir) {
+        set("LARP_FSR_PATH", dir.display().to_string());
+    }
+
+    // The preset (csr's defaults).
+    set("HUSTLER_CONSOLE", settings.console.key().to_string());
+    // The player profile picked in the launcher (unset, the program's own
+    // picker asks at the start when there is more than one).
+    set("HUSTLER_PROFILE", settings.player_id().to_string());
+
+    // Crash reports name the command a lost card was on (small cost).
+    set("HUSTLER_D3D12_DRED", "1".to_string());
+    // The compile window has no "Play now": the launcher compiles first.
+    set("LARP_NO_PLAY_NOW", "1".to_string());
+    // csr's own F9/F10 look (its default, said so it shows).
+    set("CSR_OVERLAY", "1".to_string());
+
+    // Controller, overlay. (The window mode, the intro and every picture
+    // choice are rows of the program's menu: the launcher writes them into
+    // its settings file, so the menu can still change them. A variable
+    // would fix the row.)
+    if settings.controls != Controls::Auto {
+        set("HUSTLER_CONTROLS", settings.controls.key().to_string());
+    }
+    if settings.prompts != Prompts::Auto {
+        set("HUSTLER_PROMPTS", settings.prompts.key().to_string());
+    }
+    if !settings.ds_triggers {
+        set("HUSTLER_DS_TRIGGERS", "0".to_string());
+    }
+    if !settings.ds_haptics {
+        set("HUSTLER_DS_HAPTICS", "0".to_string());
+    }
+    if !settings.achievements {
+        set("HUSTLER_ACHIEVEMENTS", "0".to_string());
+    }
+    if settings.overlay != Overlay::Off {
+        set("CSR_PERF_OVERLAY", settings.overlay.key().to_string());
+    }
+    // The player's own profile, while it is on: the fields without a menu row.
+    for (k, v) in settings.profile_vars(safe) {
+        set(k, v);
+    }
+    // A safe start runs without frame generation, whatever the files say
+    // (for this start only: the files are not changed).
+    if safe {
+        set("HUSTLER_FRAME_GENERATION", "off".to_string());
+    }
+
+    if prepare {
+        // Compile every pipeline, then exit; `1` = all threads but two.
+        set(COMPILE, "1".to_string());
+    }
+    env
+}
+
+/// The compile-only mode's progress line: `(made, of, percent of the work)`.
+pub fn progress_of(line: &str) -> Option<(u64, u64, f32)> {
+    let rest = &line[line.find(words::PROGRESS)? + words::PROGRESS.len()..];
+    let mut it = rest.split_whitespace();
+    let made: u64 = it.next()?.parse().ok()?;
+    (it.next()? == "of").then_some(())?;
+    let of: u64 = it.next()?.parse().ok()?;
+    let at = rest.find(" % of the work")?;
+    let head = &rest[..at];
+    let start = head.rfind(' ').map(|i| i + 1).unwrap_or(0);
+    let percent: f32 = head[start..].parse().ok()?;
+    Some((made, of, percent))
+}
+
+/// The gates' line: `(this window [G1..G4], since the start [G1..G4], frames)`.
+pub fn gates_of(line: &str) -> Option<([u64; 4], [u64; 4], u64)> {
+    let rest = &line[line.find(words::GATES)? + words::GATES.len()..];
+    let frames = rest.split_whitespace().next()?.parse().ok()?;
+    let four = |text: &str| -> Option<[u64; 4]> {
+        let mut out = [0u64; 4];
+        for (i, g) in ["G1 ", "G2 ", "G3 ", "G4 "].iter().enumerate() {
+            let at = text.find(g)? + g.len();
+            let digits: String = text[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == ',')
+                .filter(char::is_ascii_digit)
+                .collect();
+            out[i] = digits.parse().ok()?;
+        }
+        Some(out)
+    };
+    let (window, total) = match rest.find("(since the start ") {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, rest),
+    };
+    Some((four(window)?, four(total)?, frames))
+}
+
+/// Frame generation's receipts in one summary line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Receipts {
+    pub presents: u64,
+    /// The engine's own pictures shown.
+    pub real: u64,
+    /// Generated pictures shown.
+    pub generated: u64,
+    /// Generated pictures made or due and never shown.
+    pub dropped: u64,
+    /// Presents of which nothing is known to be shown.
+    pub no_receipt: u64,
+}
+
+impl Receipts {
+    pub fn add(&mut self, o: Receipts) {
+        self.presents += o.presents;
+        self.real += o.real;
+        self.generated += o.generated;
+        self.dropped += o.dropped;
+        self.no_receipt += o.no_receipt;
+    }
+}
+
+pub fn receipts_of(line: &str) -> Option<Receipts> {
+    let rest = &line[line.find(words::FG)? + words::FG.len()..];
+    let get = |name: &str| -> Option<u64> {
+        let key = format!("{name}=");
+        let at = rest
+            .match_indices(&key)
+            .find(|(i, _)| *i == 0 || rest.as_bytes()[i - 1] == b' ')?
+            .0
+            + key.len();
+        let digits: String = rest[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    };
+    Some(Receipts {
+        presents: get("presents")?,
+        real: get("real").unwrap_or(0),
+        generated: get("shown_generated").unwrap_or(0),
+        dropped: get("dropped_generated").unwrap_or(0),
+        no_receipt: get("no_receipt").unwrap_or(0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsutil::test_dir;
+
+    #[test]
+    fn the_program_is_found_by_its_name() {
+        let dir = test_dir("native-program");
+        let layout = Layout::at(&dir);
+        let s = Settings::default();
+        // Nothing there yet: csr's name.
+        assert_eq!(program(&s, &layout), layout.bin().join("csr.exe"));
+        std::fs::create_dir_all(layout.bin()).unwrap();
+        std::fs::write(layout.bin().join("csr.exe"), b"x").unwrap();
+        std::fs::write(layout.bin().join("csr_native.dll"), b"x").unwrap();
+        let p = program(&s, &layout);
+        assert_eq!(p, layout.bin().join("csr.exe"));
+        assert_eq!(library(&p), Some(layout.bin().join("csr_native.dll")));
+        assert_eq!(identity_files(&p, CpuTier::Avx2).len(), 2, "no pack yet");
+        std::fs::write(layout.bin().join(PACK), b"x").unwrap();
+        assert_eq!(identity_files(&p, CpuTier::Avx2).len(), 3);
+        // CPU tier builds of the library: the fastest this processor runs.
+        assert_eq!(tier_library(&p, CpuTier::Avx512), None);
+        for t in ["baseline", "avx2"] {
+            let d = layout.bin().join("cpu").join(t);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("csr_native.dll"), t).unwrap();
+        }
+        let avx2 = layout.bin().join("cpu").join("avx2").join("csr_native.dll");
+        assert_eq!(
+            tier_library(&p, CpuTier::Avx512),
+            Some((avx2.clone(), CpuTier::Avx2))
+        );
+        assert_eq!(
+            tier_library(&p, CpuTier::Baseline).map(|t| t.1),
+            Some(CpuTier::Baseline)
+        );
+        assert!(identity_files(&p, CpuTier::Avx2).contains(&avx2));
+        assert_eq!(library_target(&p), layout.bin().join("csr_native.dll"));
+        assert_eq!(
+            library_target(&layout.bin().join("elsewhere").join("csr.exe")),
+            layout.bin().join("elsewhere").join("csr_native.dll"),
+            "its name when none is there"
+        );
+        assert_eq!(starter(&p), layout.bin().join(STARTER));
+        // A chosen file wins.
+        let chosen = Settings {
+            native_engine: "elsewhere\\csr.exe".into(),
+            ..s
+        };
+        assert_eq!(
+            program(&chosen, &layout),
+            layout.resolve("elsewhere\\csr.exe")
+        );
+    }
+
+    #[test]
+    fn a_build_folder_is_checked_by_its_files() {
+        let dir = test_dir("native-build-folder");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(bin.join("D3D12")).unwrap();
+        // Nothing yet: everything play needs is missing.
+        let c = check_build(&dir);
+        assert_eq!(c.bin, bin);
+        assert!(!c.ok());
+        assert_eq!(
+            c.missing(),
+            ["csr.exe", "csr_native.dll", PACK, "D3D12\\D3D12Core.dll"]
+        );
+        for f in ["csr.exe", "csr_native.dll", "D3D12\\D3D12Core.dll"] {
+            std::fs::write(bin.join(f), b"x").unwrap();
+        }
+        // No pack and no starter to make one.
+        assert_eq!(check_build(&dir).missing(), [PACK]);
+        std::fs::write(bin.join(STARTER), b"x").unwrap();
+        let c = check_build(&dir);
+        assert!(c.ok() && c.can_make_pack, "the pack can be made on this PC");
+        assert_eq!(c.program(), bin.join("csr.exe"));
+        assert!(!c.has("xess\\libxess_fg.dll"));
+        // The bin folder itself is taken too.
+        assert_eq!(check_build(&bin).bin, bin);
+        // FSR: the program's own fsr folder is found and not named to it.
+        let program = bin.join("csr.exe");
+        assert_eq!(fsr_dir(&program), None);
+        std::fs::create_dir_all(bin.join("fsr")).unwrap();
+        std::fs::write(bin.join("fsr").join("amd_fidelityfx_loader_dx12.dll"), b"x").unwrap();
+        assert_eq!(fsr_dir(&program), Some(bin.join("fsr")));
+        assert!(check_build(&dir).has("fsr\\amd_fidelityfx_loader_dx12.dll"));
+        // The runtime keys prepared pipelines.
+        assert!(identity_files(&program, CpuTier::Avx2).contains(&d3d12_core(&program)));
+    }
+
+    #[test]
+    fn no_variable_fixes_a_menu_row() {
+        let dir = test_dir("native-no-row-vars");
+        let layout = Layout::at(&dir);
+        let mut s = Settings {
+            profile_on: true,
+            skip_intro: true,
+            ..Default::default()
+        };
+        crate::config::profile::set(&mut s.profile, "HUSTLER_UPSCALER", Some("xess"));
+        crate::config::profile::set(&mut s.profile, "HUSTLER_FRAME_GENERATION", Some("2x"));
+        crate::config::profile::set(&mut s.profile, "HUSTLER_FRAME_GENERATOR", Some("xess"));
+        crate::config::profile::set(&mut s.profile, "LARP_SHIFT_SPRINT_TOGGLE", Some("1"));
+        let program = layout.bin().join("csr.exe");
+        let log = layout.logs().join("play.log");
+        let vars = base_vars(&s, &layout, &program, &log, false, false);
+        let has = |k: &str| vars.iter().any(|(n, _)| n == k);
+        for fixed in [
+            "HUSTLER_UPSCALER",
+            "HUSTLER_FRAME_GENERATION",
+            "HUSTLER_FRAME_GENERATOR",
+            "HUSTLER_DISPLAY_MODE",
+            "HUSTLER_SKIP_INTRO",
+            "LARP_FSR_PATH",
+        ] {
+            assert!(!has(fixed), "{fixed}");
+        }
+        for k in [
+            "HUSTLER_DATA_DIR",
+            "HUSTLER_D3D12_DRED",
+            "LARP_NO_PLAY_NOW",
+            "LARP_SHIFT_SPRINT_TOGGLE",
+        ] {
+            assert!(has(k), "{k}");
+        }
+        // A safe start turns frame generation off for that start.
+        let safe = base_vars(&s, &layout, &program, &log, false, true);
+        assert!(
+            safe.iter()
+                .any(|(k, v)| k == "HUSTLER_FRAME_GENERATION" && v == "off")
+        );
+    }
+
+    #[test]
+    fn rows_are_written_into_the_programs_files_and_read_back() {
+        let dir = test_dir("native-rows");
+        std::fs::write(
+            dir.join(SETTINGS_FILE),
+            "; header\r\n[picture]\r\n; Upscaler.\r\nupscaler = fsr\r\nframe_generation = off\r\nskip_intro = default\r\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(MENU_FILE), "picture_preset = veryhigh\r\n").unwrap();
+        let mut s = Settings {
+            profile_on: true,
+            ..Default::default()
+        };
+        crate::config::profile::set(&mut s.profile, "HUSTLER_UPSCALER", Some("xess"));
+        crate::config::profile::set(&mut s.profile, "HUSTLER_FRAME_GENERATION", Some("2x"));
+        crate::config::profile::set(&mut s.profile, "HUSTLER_NO_VIGNETTE", Some("1"));
+        let doc = IniDoc::load(&dir.join(SETTINGS_FILE)).unwrap();
+        let rows = start_rows(&s, false, &doc, &IniDoc::default());
+        assert!(write_rows(&dir, &rows).unwrap());
+        let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(
+            text.contains("; Upscaler.\r\nupscaler = xess\r\n"),
+            "{text}"
+        );
+        assert!(text.contains("frame_generation = 2x") && text.contains("skip_intro = on"));
+        assert!(text.contains("vignette = off"), "{text}");
+        crate::config::profile::set(&mut s.profile, "HUSTLER_ANISO", Some("16"));
+        let rows = start_rows(
+            &s,
+            false,
+            &IniDoc::load(&dir.join(SETTINGS_FILE)).unwrap(),
+            &IniDoc::default(),
+        );
+        assert!(write_rows(&dir, &rows).unwrap());
+        let menu = IniDoc::load(&dir.join(MENU_FILE)).unwrap();
+        assert_eq!(menu.get("aniso"), Some("16"));
+        assert_eq!(menu.get("picture_preset"), Some("veryhigh"));
+        assert!(!write_rows(&dir, &rows).unwrap(), "nothing new");
+        // The game turned frame generation off: the profile follows.
+        crate::engine::ini::apply(
+            &dir.join(SETTINGS_FILE),
+            &[("picture", "frame_generation", "off")],
+        )
+        .unwrap();
+        assert!(sync_profile(&mut s, &dir));
+        assert!(!crate::config::profile::generates_frames(&s.profile));
+        // The intro is left alone once the file says anything.
+        let doc = IniDoc::parse("[picture]\nskip_intro = off\n");
+        assert!(
+            start_rows(&s, false, &doc, &IniDoc::default())
+                .iter()
+                .all(|r| r.2 != "skip_intro")
+        );
+    }
+
+    #[test]
+    fn every_switch_a_start_sets_is_the_programs() {
+        let dir = test_dir("native-engine-names");
+        let layout = Layout::at(&dir);
+        let mut s = Settings {
+            profile_on: true,
+            ..Default::default()
+        };
+        s.set_option("anisotropy16", true);
+        crate::config::profile::set(&mut s.profile, "HUSTLER_SDL_PATH", Some("C:\\sdl"));
+        for mode in [
+            crate::engine::env::Mode::Play,
+            crate::engine::env::Mode::SafePlay,
+            crate::engine::env::Mode::PrepareShaders,
+        ] {
+            let env =
+                crate::engine::env::env_vars(&s, &layout, mode, &layout.bin().join("csr.exe"));
+            for (k, _) in &env {
+                assert!(
+                    k.starts_with(ENGINE_PREFIX)
+                        || k.starts_with("LARP_")
+                        || k.starts_with("CSR_")
+                        || k.starts_with("SDL_"),
+                    "{k}"
+                );
+            }
+            assert!(
+                env.iter().any(|(k, _)| k == COMPILE)
+                    == (mode == crate::engine::env::Mode::PrepareShaders)
+            );
+        }
+        for p in [ENGINE_PREFIX, "LARP_", "CSR_"] {
+            assert!(CLEARED_PREFIXES.contains(&p), "{p}");
+        }
+    }
+
+    #[test]
+    fn sixteen_x_filtering_is_the_menus_aniso_row() {
+        let dir = test_dir("native-option-rows");
+        let layout = Layout::at(&dir);
+        let mut s = Settings {
+            skip_intro: false,
+            ..Default::default()
+        };
+        s.set_option("anisotropy16", true);
+        let none = IniDoc::default();
+        // On: the row, never the variable that would fix it (the others' switch stays).
+        let rows = start_rows(&s, false, &none, &none);
+        assert!(rows.contains(&(RowFile::Menu, "", "aniso", "16".to_string())));
+        let program = layout.bin().join("csr.exe");
+        let vars =
+            crate::engine::env::env_vars(&s, &layout, crate::engine::env::Mode::Play, &program);
+        assert!(vars.iter().all(|(k, _)| k != "HUSTLER_ANISO"));
+        assert!(
+            vars.iter()
+                .any(|(k, v)| k == "HUSTLER_ANISO_ALL" && v == "1")
+        );
+        assert!(write_rows(&dir, &rows).unwrap());
+        assert_eq!(
+            IniDoc::load(&dir.join(MENU_FILE)).unwrap().get("aniso"),
+            Some("16")
+        );
+        // Turned off here: the program's own filter comes back at the next start.
+        s.set_option("anisotropy16", false);
+        let menu = IniDoc::load(&dir.join(MENU_FILE)).unwrap();
+        let rows = start_rows(&s, false, &none, &menu);
+        assert_eq!(rows, [(RowFile::Menu, "", "aniso", "0".to_string())]);
+        // Off with another filter in the file (the game's or the profile's): left as it is.
+        assert!(start_rows(&s, false, &none, &IniDoc::parse("aniso = 8\n")).is_empty());
+        // A profile field of the same row wins (written after).
+        s.set_option("anisotropy16", true);
+        s.profile_on = true;
+        crate::config::profile::set(&mut s.profile, "HUSTLER_ANISO", Some("8"));
+        let rows = start_rows(&s, false, &none, &none);
+        let last = rows.iter().rev().find(|r| r.2 == "aniso").unwrap();
+        assert_eq!(last.3, "8");
+        // After a session the option follows the row.
+        std::fs::write(dir.join(MENU_FILE), "aniso = 4\n").unwrap();
+        assert!(sync_options(&mut s, &dir));
+        assert!(!s.is_on("anisotropy16"));
+        std::fs::write(dir.join(MENU_FILE), "aniso = 16\n").unwrap();
+        assert!(sync_options(&mut s, &dir) && s.is_on("anisotropy16"));
+        assert!(!sync_options(&mut s, &dir));
+    }
+
+    /// Every row the launcher writes is spelled as the native program reads
+    /// it. The menu file's rows and words, as its F1 menu has them
+    /// (`panels/f1/extra.rs` STARTS, `Store::Menu`, and not a setting of the
+    /// program: `panels/f1/base/ours.rs`; read at the start by
+    /// `panels/f1/base/begin.rs`); the settings file's are
+    /// `graphics::NATIVE_SETTINGS` (the native program's settings table).
+    #[test]
+    fn every_row_is_spelled_as_the_native_program_reads_it() {
+        const MENU_ROWS: &[(&str, &[&str])] = &[
+            ("aniso", &["0", "16", "8", "4", "2"]),
+            (
+                "hdr_paper_white",
+                &["150", "80", "100", "200", "250", "300", "400", "500"],
+            ),
+            (
+                "hdr_max_nits",
+                &["auto", "400", "600", "800", "1000", "1500", "2000", "4000"],
+            ),
+            (
+                "card_budget",
+                &["", "4096", "6144", "8192", "10240", "12288"],
+            ),
+            (
+                "stream_budget",
+                &["", "2000", "2200", "2500", "3000", "4000", "5000", "6000"],
+            ),
+            ("ram_trim", &["driver-cache", "soft", "whole", "off"]),
+        ];
+        assert_eq!(
+            (SETTINGS_FILE, MENU_FILE),
+            ("settings.ini", "menu_style.ini")
+        );
+        let check = |file: RowFile, section: &str, key: &str, word: &str| match file {
+            RowFile::Menu => {
+                assert_eq!(section, "", "{key}: the menu's file has no sections");
+                let (_, words) = MENU_ROWS
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .unwrap_or_else(|| panic!("{key}: no row of the menu's file"));
+                assert!(words.contains(&word), "{key} = {word}");
+            }
+            RowFile::Settings => {
+                let row = crate::config::graphics::find(key)
+                    .unwrap_or_else(|| panic!("{key}: no row of the settings file"));
+                assert_eq!(row.section, section, "{key}");
+                assert!(row.values.contains(&word), "{key} = {word}");
+            }
+        };
+        for f in crate::config::profile::FIELDS {
+            let Some(row) = f.row else { continue };
+            for v in f.choices() {
+                if let Some(w) = f.row_word(&v) {
+                    check(row.file, row.section, row.key, &w);
+                }
+            }
+            if let crate::config::profile::RowValue::Flag(w) = row.value {
+                check(row.file, row.section, row.key, w);
+            }
+        }
+        for r in OPTION_ROWS {
+            check(r.file, r.section, r.key, r.on);
+            check(r.file, r.section, r.key, r.off);
+        }
+    }
+
+    #[test]
+    fn the_own_home_is_only_for_data_kept_there() {
+        let mut s = Settings::default();
+        assert_eq!(home_for(&s), own_home());
+        s.native_data = crate::config::DataHome::Launcher;
+        assert_eq!(home_for(&s), None);
+    }
+
+    #[test]
+    fn the_starters_status_and_progress_are_read() {
+        let ready = "card=Some Card (1002:73df, 12272 MiB)\nkind=amd-64\nbuild=ab12\nprogram=present\npack=ready\nready=yes\n";
+        let s = status_of(ready).unwrap();
+        assert_eq!(s.kind, "amd-64");
+        assert_eq!(s.card, "Some Card (1002:73df, 12272 MiB)");
+        assert!(s.program && s.ready && s.pack == PackState::Ready);
+        let other =
+            "card=X\nkind=nvidia-32\nprogram=missing\npack=other (ab amd-64 4 10)\nready=no\n";
+        let s = status_of(other).unwrap();
+        assert!(!s.program && !s.ready && s.pack == PackState::Other);
+        assert_eq!(status_of("csr-starter: --game wants a value"), None);
+        assert_eq!(pack_progress_of("pack 120/900"), Some((120, 900)));
+        assert_eq!(pack_progress_of("pack render.pack is ready"), None);
+        assert_eq!(pack_progress_of("program made"), None);
+    }
+
+    #[test]
+    fn csr_packs_card_kind_is_this_cards() {
+        let rx6700 = "AMD Radeon RX 6700 XT (1002:73df, 12272 MiB)";
+        assert_eq!(pack_card("amd-64", rx6700).as_deref(), Some("amd-64-rdna2"));
+        assert_eq!(pack_card("amd-32", rx6700).as_deref(), Some("amd-32-rdna2"));
+        assert_eq!(
+            pack_card("amd-64", "AMD Radeon RX 7900 XTX (1002:744c, 24560 MiB)").as_deref(),
+            Some("amd-64-rdna3")
+        );
+        assert_eq!(
+            pack_card("amd-64", "AMD Radeon RX 9070 XT (1002:7550, 16304 MiB)").as_deref(),
+            Some("amd-64-rdna4")
+        );
+        // An id it does not know: by the name.
+        assert_eq!(
+            pack_card("amd-64", "AMD Radeon RX 7600 (1002:ffff, 8000 MiB)").as_deref(),
+            Some("amd-64-rdna3")
+        );
+        assert_eq!(
+            pack_card(
+                "nvidia-32",
+                "NVIDIA GeForce RTX 4070 (10de:2786, 12000 MiB)"
+            )
+            .as_deref(),
+            Some("nvidia-32")
+        );
+        // RX 5000 and others: not supported.
+        assert_eq!(
+            pack_card("amd-64", "AMD Radeon RX 5700 XT (1002:731f, 8176 MiB)"),
+            None
+        );
+        assert_eq!(
+            pack_card("intel-32", "Intel Arc (8086:56a0, 8000 MiB)"),
+            None
+        );
+        assert_eq!(
+            pack_card_asked(" AMD-64-RDNA3 ").as_deref(),
+            Some("amd-64-rdna3")
+        );
+        assert_eq!(pack_card_asked("amd-64"), None);
+        assert_eq!(pack_card_asked("nvidia-64"), None);
+    }
+
+    #[test]
+    fn our_pack_is_ready_by_its_key_and_note() {
+        let build = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+        // The note as the starter writes it (D:\csr-test's own).
+        let note = pack_note(build, "amd-64", 1545428489);
+        assert_eq!(note, format!("{build} amd-64 4 1545428489"));
+        assert!(pack_note_fits(&note, build, "amd-64", 1545428489));
+        assert!(!pack_note_fits(&note, build, "amd-64", 1));
+        assert!(!pack_note_fits(&note, build, "nvidia-32", 1545428489));
+        assert!(!pack_note_fits(
+            &note,
+            &"0".repeat(64),
+            "amd-64",
+            1545428489
+        ));
+        let key = "csr-pack 1 amd-64-rdna2 translator 0807a302ff0e5898 switches [] key 87607db76bad192a28746c1eda8f3850";
+        let status = |pack| PackStatus {
+            card: "AMD Radeon RX 6700 XT (1002:73df, 12272 MiB)".into(),
+            kind: "amd-64".into(),
+            program: true,
+            pack,
+            ready: false,
+            build: build.into(),
+            ours: None,
+        };
+        let ours = |file_key: Option<&str>, note: Option<&str>| OurPack {
+            card: "amd-64-rdna2".into(),
+            key: key.into(),
+            file_key: file_key.map(str::to_string),
+            note: note.map(str::to_string),
+        };
+        let s = with_ours(
+            status(PackState::Ready),
+            ours(Some(key), Some(&note)),
+            1545428489,
+        );
+        assert!(s.ready && s.pack == PackState::Ready);
+        assert_eq!(OurPack::short(key), "87607db76bad192a28746c1eda8f3850");
+        // Another translator or card: stale, though the starter says ready.
+        let other = key.replace("87607db7", "00000000");
+        let s = with_ours(
+            status(PackState::Ready),
+            ours(Some(&other), Some(&note)),
+            1545428489,
+        );
+        assert!(!s.ready && s.pack == PackState::Other);
+        // No key file (the engine's own maker made it): stale for ours.
+        let s = with_ours(
+            status(PackState::Ready),
+            ours(None, Some(&note)),
+            1545428489,
+        );
+        assert_eq!(s.pack, PackState::Other);
+        // Another game build.
+        let s = with_ours(
+            status(PackState::Other),
+            ours(Some(key), Some("x amd-64 4 1545428489")),
+            1545428489,
+        );
+        assert_eq!(s.pack, PackState::Other);
+        // No note: put there by hand, the key decides.
+        let s = with_ours(status(PackState::ByHand), ours(Some(key), None), 1545428489);
+        assert!(s.ready && s.pack == PackState::ByHand);
+        // No pack, or no PC program.
+        let s = with_ours(status(PackState::Missing), ours(Some(key), Some(&note)), 0);
+        assert!(!s.ready && s.pack == PackState::Missing);
+        let mut no_program = status(PackState::Ready);
+        no_program.program = false;
+        assert!(!with_ours(no_program, ours(Some(key), Some(&note)), 1545428489).ready);
+        // The starter's build= line is read.
+        let st =
+            status_of("card=X\nkind=amd-64\nbuild=ab12\nprogram=present\npack=ready\nready=yes\n")
+                .unwrap();
+        assert_eq!(st.build, "ab12");
+    }
+
+    #[test]
+    fn csr_packs_progress_and_what_was_there_are_read() {
+        assert_eq!(
+            packer_progress_of("4500 of 45000, 61 s"),
+            Some((4500, 45000))
+        );
+        assert_eq!(packer_progress_of("12 not made"), None);
+        assert_eq!(
+            packer_progress_of("45000 containers in 2400 s: quad 1"),
+            None
+        );
+        let line = "PC renderer: compiling before play: 5 of 400 compiled in 0.2 minutes, 1 % of the work (10 ms expected, 9 on 10 threads), 69600 of 70000 were there, 2 cannot be; kept";
+        assert_eq!(there_of(line), Some((69600, 70000, 2)));
+        assert_eq!(there_of("nothing here"), None);
+    }
+
+    #[test]
+    fn progress_gates_and_receipts_are_read_from_the_words_the_program_writes() {
+        let p = "2026-12-24T10:00:00Z  INFO csr_pc::render::prepare: PC renderer: compiling before play: 120 of 900 compiled in 1.2 minutes, 14 % of the work (9000 ms expected, 8000 on 10 threads), 30 of 1000 were there, 0 cannot be; kept";
+        assert_eq!(progress_of(p), Some((120, 900, 14.0)));
+        assert_eq!(
+            progress_of("PC renderer: everything is compiled before play"),
+            None
+        );
+        let g = "INFO csr_pc::render::gates: runtime gates over 300 frames: G1 3, G2 0, G3 0, G4 6283 (since the start G1 27, G2 39, G3 0, G4 60,000); G1 draws and dispatches left out 3";
+        assert_eq!(
+            gates_of(g),
+            Some(([3, 0, 0, 6283], [27, 39, 0, 60000], 300))
+        );
+        let f = "INFO csr_pc::render::fgskip: FGASSOC_SUMMARY presents=10 with_inputs=7 generated=6 not_generated=1 no_pass=2 submitted_after_present=1 overwritten=0 recorded=7 submitted=7 main=7 other_queue=0; shown: real=10 shown_generated=9 dropped_generated=1 no_receipt=0";
+        assert_eq!(
+            receipts_of(f),
+            Some(Receipts {
+                presents: 10,
+                real: 10,
+                generated: 9,
+                dropped: 1,
+                no_receipt: 0
+            })
+        );
+    }
+}

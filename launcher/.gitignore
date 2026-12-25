@@ -1,0 +1,42 @@
+# Build output
+/target/
+/target-*/
+*.pdb
+
+# Runtime folders and files a user's launcher folder holds
+/bin/
+/data/
+/cache/
+/cache-*/
+/logs/
+/backups/
+*.log
+*.zip
+*.partial
+
+# User settings
+csr.ini
+csr.ini.bak
+csr.ini.tmp
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Crash dumps, traces, temp files
+*.dmp
+*.etl
+*.tmp
+*.swp
+
+# Private files live outside this repo; ignored here as a second guard
+leak-patterns.txt
+game-terms.txt
+*.profdata
+.env
+
+# More editor / OS files
+.vs/
+.DS_Store

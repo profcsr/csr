@@ -1,0 +1,79 @@
+name: no-game-refs
+
+# csr is game-agnostic. This check fails pull requests and pushes that name a game, its publisher
+# or studio, its characters, places, title IDs or executables, or that add game files
+# (tools/gate/scan.py; the names are stored as hashes in tools/gate/blocked.txt).
+#
+# Safety: pull_request_target runs this file and the scanner from the BASE branch, so a pull
+# request cannot change the gate that checks it. The pull request's code is never checked out
+# or run: its commits are fetched as git objects and only read with git. Text from the event
+# (title, body, branch) reaches the scanner through environment variables, never through ${{ }}
+# inside a script. No third-party actions.
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: no-game-refs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: no-game-refs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch the gate (base branch) and the changes (as data only)
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -eu
+          git init -q gate
+          cd gate
+          git config core.hooksPath /dev/null
+          git config "http.$SERVER/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "$SERVER/$REPO.git"
+          if [ "$EVENT" = pull_request_target ]; then
+            git fetch -q --no-tags origin "+refs/heads/$BASE_REF:refs/gate/base" "+refs/pull/$PR_NUMBER/head:refs/gate/head"
+            git checkout -q --detach refs/gate/base
+            base=$(git merge-base refs/gate/base refs/gate/head)
+            head=$(git rev-parse refs/gate/head)
+            echo "GATE_ARGS=--range $base..$head" >> "$GITHUB_ENV"
+          else
+            git fetch -q --no-tags origin "+$AFTER:refs/gate/head"
+            git checkout -q --detach refs/gate/head
+            if git fetch -q --no-tags origin "+$BEFORE:refs/gate/before" 2>/dev/null \
+               && git merge-base --is-ancestor refs/gate/before refs/gate/head; then
+              echo "GATE_ARGS=--range $(git rev-parse refs/gate/before)..$AFTER" >> "$GITHUB_ENV"
+            else
+              echo "GATE_ARGS=--commit $AFTER" >> "$GITHUB_ENV"
+            fi
+          fi
+          git config --unset-all "http.$SERVER/.extraheader"
+
+      - name: Scan
+        working-directory: gate
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -eu
+          export PYTHONDONTWRITEBYTECODE=1
+          # GATE_ARGS holds commit ids made above (never event text), so word splitting is wanted here.
+          # shellcheck disable=SC2086
+          python3 tools/gate/scan.py $GATE_ARGS --env PR_TITLE --env PR_BODY --env PR_BRANCH

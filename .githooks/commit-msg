@@ -1,0 +1,12 @@
+#!/bin/sh
+# no-game-refs: refuse a commit message that names a game, its publisher or studio.
+# See tools/gate/scan.py.
+root=$(git rev-parse --show-toplevel) || exit 2
+export PYTHONDONTWRITEBYTECODE=1
+for py in python3 python py; do
+  if "$py" -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1; then
+    exec "$py" "$root/tools/gate/scan.py" --repo "$root" --message-file "$1"
+  fi
+done
+echo "no-game-refs: Python 3 was not found, so the commit message cannot be checked." >&2
+exit 1

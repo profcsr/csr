@@ -1,0 +1,23 @@
+# no-game-refs: files the gate refuses (added or changed files). Owner-reviewed.
+#   ext <.ext> ...               file types of console and game data (any size)
+#   magic <offset> <hex> <label> header bytes of game data (checked in binary files)
+#   binary-max-mb <n>            binary files larger than this are refused ...
+#   allow-path <prefix>          ... unless they are under one of these (csr's own assets)
+
+# packages, containers and executables of consoles
+ext .xvd .xvc .msixvc .xex .xbe .pkg .iso
+# archives and resources of the engine family the game data comes in
+ext .rpf .ycd .ytd .ydr .ydd .yft .ymap .ytyp .ybn .ypt .ymt .ynv .ynd .ysc .awc .gxt2
+
+magic 0 52504637 RPF7
+magic 0 52504638 RPF8
+magic 0 52534337 RSC7
+magic 0 52534338 RSC8
+magic 0 58455832 XEX2
+magic 0 58424548 XBEH
+magic 0 7f434e54 console-package
+magic 0x200 6d7366742d787664 XVD
+
+binary-max-mb 5
+allow-path launcher/assets/
+allow-path native/crates/csr-pc/assets/

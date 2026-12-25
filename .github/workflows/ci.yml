@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate-tests:
+    name: no-game-refs scanner tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tools/gate -p 'test_*.py'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+
+  locales:
+    name: Locale files are valid JSON
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 - <<'PY'
+          import glob, json, sys
+          bad = 0
+          for p in sorted(glob.glob('native/locales/**/*.json', recursive=True)):
+              try:
+                  json.load(open(p, encoding='utf-8'))
+              except Exception as e:
+                  print(f'::error file={p}::{e}'); bad += 1
+          sys.exit(1 if bad else 0)
+          PY
+
+  build:
+    name: Build and test (${{ matrix.tree }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [tools/pack, native, tools/starter, launcher]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (pinned in rust-toolchain.toml)
+        shell: pwsh
+        run: rustup show
+      - name: Test
+        working-directory: ${{ matrix.tree }}
+        shell: pwsh
+        run: cargo test --workspace --locked

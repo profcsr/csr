@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "about": "The runtimes the native program loads (DLSS only on an NVIDIA card), fetched by Get dependencies and Repair only after a press, and only from the vendors' own sites. Every file has its version, size and SHA-256 pinned here and is checked before it is put in place. Paths in 'to' are beside the program (bin).",
+  "items": [
+    {
+      "id": "agility",
+      "name": "Direct3D 12 Agility SDK",
+      "vendor": "Microsoft",
+      "version": "1.620.2",
+      "page": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2",
+      "exact": true,
+      "archive": {
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+        "sha256": "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc",
+        "size": 35006223
+      },
+      "files": [
+        { "to": "D3D12/D3D12Core.dll", "from": "build/native/bin/x64/D3D12Core.dll", "version": "1.620.2.0", "size": 4874024, "sha256": "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0" },
+        { "to": "D3D12/d3d12SDKLayers.dll", "from": "build/native/bin/x64/d3d12SDKLayers.dll", "version": "1.620.2.0", "size": 5832504, "sha256": "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d" },
+        { "to": "D3D12/LICENSE.txt", "from": "LICENSE.txt", "size": 13152, "sha256": "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af" },
+        { "to": "D3D12/LICENSE-CODE.txt", "from": "LICENSE-CODE.txt", "size": 1093, "sha256": "903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c" }
+      ]
+    },
+    {
+      "id": "fsr",
+      "name": "AMD FidelityFX (FSR upscaling and frame generation)",
+      "vendor": "AMD",
+      "version": "SDK 2.4.0 (upscaler 4.1.2, frame generation 4.0.2)",
+      "page": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0",
+      "files": [
+        { "to": "fsr/amd_fidelityfx_loader_dx12.dll", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll", "version": "2.3.0.4555", "size": 39184, "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb" },
+        { "to": "fsr/amd_fidelityfx_upscaler_dx12.dll", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll", "version": "4.1.2.4555", "size": 57664272, "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace" },
+        { "to": "fsr/amd_fidelityfx_framegeneration_dx12.dll", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll", "version": "4.0.2.4555", "size": 29679376, "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6" },
+        { "to": "fsr/LICENSE.md", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md", "size": 65770, "sha256": "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb" }
+      ]
+    },
+    {
+      "id": "xess",
+      "name": "Intel XeSS (upscaling, frame generation and XeLL)",
+      "vendor": "Intel",
+      "version": "SDK 3.0.2",
+      "page": "https://github.com/intel/xess/releases/tag/v3.0.2",
+      "archive": {
+        "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+        "sha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990",
+        "size": 76839749
+      },
+      "files": [
+        { "to": "xess/libxess.dll", "from": "bin/libxess.dll", "version": "2.0.2.68", "size": 77795704, "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7" },
+        { "to": "xess/libxess_fg.dll", "from": "bin/libxess_fg.dll", "version": "1.3.1.78", "size": 22957432, "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27" },
+        { "to": "xess/libxell.dll", "from": "bin/libxell.dll", "version": "1.3.2.10", "size": 415368, "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7" },
+        { "to": "xess/LICENSE.txt", "from": "LICENSE.txt", "size": 4194, "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df" }
+      ]
+    },
+    {
+      "id": "sdl",
+      "name": "SDL3 (gamepads)",
+      "vendor": "libsdl.org",
+      "version": "3.4.22",
+      "page": "https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22",
+      "archive": {
+        "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
+        "sha256": "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
+        "size": 1168379
+      },
+      "files": [
+        { "to": "SDL3.dll", "from": "SDL3.dll", "version": "3.4.22.0", "size": 2876416, "sha256": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1" },
+        { "to": "SDL3-LICENSE.txt", "from": "LICENSE.txt", "size": 884, "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd" }
+      ]
+    },
+    {
+      "id": "dlss",
+      "name": "NVIDIA DLSS (upscaling, Ray Reconstruction and frame generation)",
+      "vendor": "NVIDIA",
+      "version": "310.9.16 (Streamline SDK 2.14.16)",
+      "page": "https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16",
+      "card": "nvidia",
+      "archive": {
+        "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+        "sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
+        "size": 276016170
+      },
+      "files": [
+        { "to": "dlss/nvngx_dlss.dll", "from": "bin/x64/nvngx_dlss.dll", "version": "310.9.16.0", "size": 58956912, "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e" },
+        { "to": "dlss/nvngx_dlssd.dll", "from": "bin/x64/nvngx_dlssd.dll", "version": "310.9.16.0", "size": 48343664, "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee" },
+        { "to": "dlss/nvngx_dlssg.dll", "from": "bin/x64/nvngx_dlssg.dll", "version": "310.9.16.0", "size": 7506544, "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7" },
+        { "to": "dlss/nvngx_dlss.license.txt", "from": "bin/x64/nvngx_dlss.license.txt", "size": 26727, "sha256": "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294" },
+        { "to": "dlss/streamline-license.txt", "from": "license.txt", "size": 1591, "sha256": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d" }
+      ]
+    },
+    {
+      "id": "dlss-latewarp",
+      "name": "NVIDIA Reflex 2 Frame Warp",
+      "vendor": "NVIDIA (signed file, hosted by vodka's skuza-oss/vodka-runtimes)",
+      "version": "310.7",
+      "page": "https://github.com/skuza-oss/vodka-runtimes/releases/tag/latewarp-310.7",
+      "card": "nvidia",
+      "files": [
+        { "to": "dlss/nvngx_latewarp.dll", "url": "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll", "version": "310.7.0.0", "size": 931952, "sha256": "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2" }
+      ]
+    },
+    {
+      "id": "vcredist",
+      "name": "Microsoft Visual C++ 2015-2026 runtime",
+      "vendor": "Microsoft",
+      "version": "14.52.37025.0",
+      "page": "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
+      "system": {
+        "files": ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"],
+        "min_version": "14.50.0.0",
+        "args": ["/install", "/passive", "/norestart"]
+      },
+      "files": [
+        { "to": "downloads/VC_redist.x64.exe", "url": "https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe", "version": "14.52.37025.0", "size": 18863152, "sha256": "7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835" }
+      ]
+    }
+  ],
+  "bring_your_own": [
+    {
+      "id": "nvidia-extra",
+      "name": "NVIDIA neural rendering (optional, RTX 50)",
+      "vendor": "NVIDIA",
+      "files": ["dlss/nvngx_dlssnr.dll"],
+      "page": "https://developer.nvidia.com/rtx-kit"
+    }
+  ]
+}

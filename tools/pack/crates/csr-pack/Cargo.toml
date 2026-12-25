@@ -1,0 +1,28 @@
+[package]
+name = "csr-pack"
+description = "render.pack for the native renderer, made by our own translator (csr-translator), and the binding check against the reference pack tool's."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "csr-pack"
+path = "src/main.rs"
+
+[[bin]]
+name = "pack-compare"
+path = "src/compare.rs"
+
+[dependencies]
+blake3.workspace = true
+csr-translator.workspace = true
+csr-shader.workspace = true
+csr-archive.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+blake3.workspace = true

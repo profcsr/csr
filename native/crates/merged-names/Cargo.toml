@@ -1,0 +1,12 @@
+[package]
+name = "merged-names"
+description = "csr: the names the program goes by on the PC (its files, its folders), in one place."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+
+[lints]
+workspace = true

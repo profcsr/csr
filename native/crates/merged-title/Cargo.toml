@@ -1,0 +1,26 @@
+[package]
+name = "merged-title"
+description = "csr: larp's patches of the title's own code (job workers, locks, rings, guards), each byte-checked and behind its switch."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+csr-core.workspace = true
+csr-loader.workspace = true
+iced-x86.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+blake3.workspace = true
+
+[lints]
+workspace = true

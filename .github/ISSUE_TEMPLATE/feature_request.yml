@@ -1,0 +1,21 @@
+name: Feature or improvement
+description: Something csr could do, or do better.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it helps
+  - type: checkboxes
+    id: gates
+    attributes:
+      label: Fair defaults
+      options:
+        - label: I understand anything that changes the picture or relaxes a gate (G1-G6) can only be an opt-in.

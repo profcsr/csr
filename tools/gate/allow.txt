@@ -1,0 +1,17 @@
+# no-game-refs: owner-reviewed false positives. Copy the key the report prints next to a hit:
+#   line <sha256>   that exact line (normalized), wherever it appears
+#   word <sha256>   that word, wherever it appears
+# Add a comment saying where the false positive was found, never the text itself.
+# third-party/fast-bcpack-0.2.0: its README credits, THIRD_PARTY_NOTICES.md, the attribution comments in
+# src/bc6h.rs and src/bc6h_layout.rs, and the name of its MIT licence file, kept verbatim (legal).
+line 8ad01ff172a7d17b493ead5eeead6bf05775789e4880e9066a7f3dfacb0472f5
+line f6475912c5a469c900bb1a48716a7b56d0543b42cc1955f3b2273d66879211c4
+line ef4da971abbe1a9e06a0babf69c59dd48bdaa60e43e63b93fd3c462ffce6fbdb
+line 07607e16097f336e99d31e359f8b780d13c4a9944dc6c6a1a97f8faa7b5e8019
+line 396321a366ab2bce49b1f8faba331ad63daf743b4dfa5dc6c3ae913f27533753
+line 99c7c8d9b79ed15e74776d141f8b1b95309d74ea6eacc916cd40ec7e07bb0907
+line aeb109a53e6d65c8294a534a904cffa60efe7f515e0ecd33ef4c530796ef0380
+line fd897bc957eab10bb4920675746be4a09890eb2961d303f308db3e11c127e4e5
+line 314c11aebc458dc05741cd0bc7ac6ae5fb202655627fca8b1fb2e48f2dd644ac
+line d0eac7acd9de90fbfa9869135ff8415d19be1c58fd7589bc169f00c6251f4845
+line 06b1caf0b6a9c1694631fdb73b55d5971e3549d9fd1a4585c95153f9a64c9126

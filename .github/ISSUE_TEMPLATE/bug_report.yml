@@ -1,0 +1,57 @@
+name: Bug or crash
+description: A crash, device removal, wrong picture, sound or input problem.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search the open issues first. Attach the zip that Ctrl+F12 (or the launcher's "Zip logs") makes.
+        Do not attach game files or anything made from them.
+  - type: input
+    id: version
+    attributes:
+      label: csr version
+      description: Shown in the launcher's title bar and the first line of the log.
+      placeholder: "e.g. 0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver version
+      placeholder: "e.g. RX 6700 XT, 32.0.21045"
+    validations:
+      required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: Processor and RAM
+      placeholder: "e.g. 6 cores, 16 GB"
+    validations:
+      required: true
+  - type: dropdown
+    id: rebar
+    attributes:
+      label: Resizable BAR / Smart Access Memory (the launcher shows it)
+      options: ["On", "Off", "Not sure"]
+    validations:
+      required: true
+  - type: textarea
+    id: switches
+    attributes:
+      label: Profile and changed switches
+      description: The launcher's profile and any switch you changed from its default.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and how to make it happen again
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Drag the log zip here. Remove anything personal first.
+    validations:
+      required: true

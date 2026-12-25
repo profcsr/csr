@@ -1,0 +1,39 @@
+# csr vendor-gate audit allow list (tools/vendor-gate-audit.py --allow): REVIEW hunks checked by hand (12-24, P6) as intended
+# all-vendor fixes or gated in a way the tool does not see. Key = path:hunk-header text, so one key covers every hunk under it:
+# a new REVIEW hunk under a listed header passes too; re-check such files in every review. Upstream = upstream/main.
+# card.rs: names/vendor id; D3D12 debug only with HUSTLER_D3D12_DEBUG (all cards, no behaviour change)
+native/crates/csr-pc/src/render/card.rs:fn watched() {
+native/crates/csr-pc/src/render/card.rs:pub(super) fn make() -> Result<(), String> {
+# crash.rs: device-loss report (DRED): runs only after a removal or with DRED on
+native/crates/csr-pc/src/render/crash.rs:fn kept() -> [bool; 2] {
+native/crates/csr-pc/src/render/crash.rs:pub(super) fn sent(open: &mut Open) {
+native/crates/csr-pc/src/render/crash.rs:pub(crate) fn told(device: &ID3D12Device) -> String {
+native/crates/csr-pc/src/render/crash.rs:fn fault(device: &ID3D12Device) -> String {
+native/crates/csr-pc/src/render/crash.rs:fn lists_of(device: &ID3D12Device) -> String {
+native/crates/csr-pc/src/render/crash.rs:fn at(history: &[D3D12_AUTO_BREADCRUMB_OP], names: &[String], done: usize) -> St
+# ends.rs: fence-lifetime race fix on every card (HUSTLER_PC_FENCE_LIFETIMES=0 reverts) + counter/log
+native/crates/csr-pc/src/render/ends.rs:pub(crate) struct Ends {
+native/crates/csr-pc/src/render/ends.rs:impl Ends {
+# files_card.rs: split of kept files: HUSTLER_FILES_SPLIT_KEPT defaults to card::amd(); off = upstream
+native/crates/csr-pc/src/render/files_card.rs:fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut
+native/crates/csr-pc/src/render/files_card.rs:impl Worker {
+# mapper.rs: queue name only
+native/crates/csr-pc/src/render/mapper.rs:impl Mapper {
+# pipelines.rs: crash::first, no-op unless DRED is on
+native/crates/csr-pc/src/render/pipelines.rs:impl Made {
+# programs.rs: read-only log helper (why_not)
+native/crates/csr-pc/src/render/programs.rs:impl Programs {
+# recorder.rs: all-card exact fixes (indirect record bounds, root view at address 0, ordering barriers) + counters/logs; split/guard Off on NVIDIA
+native/crates/csr-pc/src/render/recorder.rs:pub(crate) trait Lists: Send + Sync {
+native/crates/csr-pc/src/render/recorder.rs:impl Renderer {
+native/crates/csr-pc/src/render/recorder.rs:impl Recorder {
+# submit.rs: after-removal handling, race fix (sent_through), names; compute-as-direct off by default
+native/crates/csr-pc/src/render/submit.rs:pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+native/crates/csr-pc/src/render/submit.rs:impl Submission {
+native/crates/csr-pc/src/render/submit.rs:impl Lists for Submission {
+# textures.rs: format check defaults to card::amd(); feature query result unused off AMD
+native/crates/csr-pc/src/render/textures.rs:impl Tex {
+native/crates/csr-pc/src/render/textures.rs:impl Textures {
+# views.rs: publish order / constants mark / 4 GiB cap gated on AMD; zero-element and null-dimension views are all-card validity fixes
+native/crates/csr-pc/src/render/views.rs:impl Views {
+native/crates/csr-pc/src/render/views.rs:impl Writer {

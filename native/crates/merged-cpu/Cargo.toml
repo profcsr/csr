@@ -1,0 +1,21 @@
+[package]
+name = "merged-cpu"
+description = "csr: where the engine's threads run on the PC's processors (LARP_CORES, LARP_CORE_THREADS), for Intel hybrids and larger-cache parts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+csr-core.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

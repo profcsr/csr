@@ -1,0 +1,13 @@
+[package]
+name = "merged-gates"
+description = "csr: the no-shortcut gates' counters (G1 draws wait for pipelines, G2 RT built before use, G3 no forced presents, G4 full dispatches)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "csr-refpack"
+description = "Makes render.pack: the game's programs as PC programs, from the player's own files (native/docs/MAKING_THE_PACK.md)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "make-pack"
+path = "src/main.rs"
+
+# csr (CARRY-MERGED.md): the hand-written stand-in programs (`shaders/replace`) built in and taken in place of translations.
+# Off: every program is the translation of the game's own (gate G1, no stand-in programs; user decision 12-24).
+[features]
+default = []
+replacements = []
+
+[dependencies]
+blake3.workspace = true
+csr-archive.workspace = true
+csr-shader.workspace = true
+
+[lints]
+workspace = true

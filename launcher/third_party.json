@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "about": "Files csr can check in the engine's folder. name: file name; version: what you expect; url: the official download page (https only); sha256: 64 hex digits, or empty while not pinned. csr downloads only when you press Get dependencies, and only from the vendors' own sites (dependencies.json).",
+  "files": [
+    {
+      "name": "amd_fidelityfx_loader_dx12.dll",
+      "version": "example entry: fill in the version you use",
+      "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK",
+      "sha256": ""
+    }
+  ]
+}

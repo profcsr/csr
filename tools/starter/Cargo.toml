@@ -1,0 +1,33 @@
+# The slim offline starter: what the native renderer needs on the player's PC before the first play, made without the
+# classic workspace (no network, zip, tempfile or serde crates). Its own workspace, so `cargo build --offline --locked`
+# here never resolves the top-level one. Path dependencies only, besides blake3 and windows (both in native's lock too).
+[workspace]
+resolver = "3"
+members = []
+
+[package]
+name = "csr-starter"
+description = "Makes the native renderer's files on the player's PC: the PC program, render.pack, and a status the launcher reads."
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "csr-starter"
+path = "src/main.rs"
+
+[dependencies]
+# The pack maker (csr-refpack, which brings csr-shader, csr-archive and csr-tracy; tools/pack's workspace).
+csr-refpack = { path = "../pack/crates/csr-refpack" }
+blake3 = "1.8.7"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Storage_FileSystem"] }
+
+[profile.dev.package."*"]
+# The converter chews through gigabytes of the game's files: keep it fast in debug builds too.
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"

@@ -1,0 +1,56 @@
+[package]
+name = "csr"
+version = "0.1.0"
+edition = "2024"
+description = "A small, portable launcher for larp-based builds"
+license = "GPL-3.0-or-later"
+publish = false
+
+# This crate is its own workspace: it must never join or touch the engine's.
+[workspace]
+
+[dependencies]
+# Build hashes, the same as the engine's (pure Rust: no C compiler needed).
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+# Already built for `zip`; used directly only for review screenshots (PNG).
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+rfd = { version = "0.18", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Wdk_Graphics_Direct3D",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = false
+
+[build-dependencies]
+winresource = "0.1"

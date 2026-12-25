@@ -1,0 +1,6 @@
+# Keep only the PDB's file name (not its full build path) in the exe.
+# Path remapping for release builds is done by build-release.cmd, which reads
+# the paths from the environment at build time (see BUILDING.md).
+[target.x86_64-pc-windows-msvc]
+# The C runtime is linked in: csr.exe needs no Visual C++ redistributable.
+rustflags = ["-C", "link-arg=/PDBALTPATH:%_PDB%", "-C", "target-feature=+crt-static"]
