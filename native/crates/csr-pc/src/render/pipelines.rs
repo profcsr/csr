@@ -1406,9 +1406,27 @@ pub(crate) mod tests {
     // On this machine's card (skipped where there is none, or no compiler for the small programs).
     // -------------------------------------------------------------------
 
+    /// The compiler of the small programs: the Windows SDK's.
+    pub(crate) const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
+
+    /// The release of [`DXC`] (and of the `dxil.dll` beside it) whose compile the programs we embed are. Another release makes
+    /// other bytes of the same source, so the tests that compare them pass by with one.
+    const OURS_DXC: &str = "1.8.2502.11";
+
+    /// Whether [`DXC`] is the release of [`OURS_DXC`]; if not, the test that asks says it passes by.
+    pub(crate) fn dxc_is_ours() -> bool {
+        let said = std::process::Command::new(DXC).arg("--version").output();
+        let said = said.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        // "dxcompiler.dll: 1.8 - 1.8.2502.11 (239921522); dxil.dll: 1.8(1.8.2502.11)"
+        let ours = said.matches(OURS_DXC).count() == 2;
+        if !ours {
+            eprintln!("skipped: the programs we embed are the compile of dxc {OURS_DXC}, and {DXC} says {said:?}");
+        }
+        ours
+    }
+
     /// A program of the finished programs' registers, compiled here.
     pub(crate) fn compiled(profile: &str, source: &str) -> Option<Vec<u8>> {
-        const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
         if !Path::new(DXC).exists() {
             eprintln!("skipped: no dxc at {DXC}");
             return None;
@@ -2136,6 +2154,9 @@ pub(crate) mod tests {
         assert_eq!(taken.iter().map(ToString::to_string).collect::<Vec<_>>(), ["sv_position0 (row 0, xyzw)"]);
         assert_eq!(QUAD_MASK_BINDINGS.word_count(), 4);
         let Some(again) = compiled("ps_6_0", include_str!("../../shaders/quad_mask.hlsl")) else { return };
+        if !dxc_is_ours() {
+            return;
+        }
         assert!(again == QUAD_MASK_SHADER, "shaders/quad_mask.dxil is not this source's compile: make it again as its header says");
     }
 

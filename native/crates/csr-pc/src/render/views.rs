@@ -2538,8 +2538,9 @@ mod tests {
     /// place of a depth texture's stencil took the card down, a buffer in place of a buffer would be shown as it.
     #[test]
     fn a_record_shows_nothing_of_what_came_after_its_object() {
-        use crate::render::resources::tests::{another_at, buffer, plain};
+        use crate::render::resources::tests::{another_at, buffer, in_turn, plain};
         let Some(gpu) = Gpu::get() else { return };
+        let _turn = in_turn();
         let space = Arc::new(Space::new(&gpu.device).expect("space"));
         let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
         let tables = Arc::new(Mapped::new(&gpu.device, WORDS + 65536).expect("tables"));

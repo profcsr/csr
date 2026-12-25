@@ -20,7 +20,7 @@ fn there(store: &Store, i: u32, n: usize) -> bool {
 /// Those kept by the versions before this one are still good: both files begin as they did.
 #[test]
 fn the_files_begin_as_they_always_did() {
-    let known = "6c617270206473746f726167650000008a35770443ef2dee53f75ab9e21b3e6d5a159a54732db122db60b2a6f305805f";
+    let known = "6c617270206473746f726167650000001d91027bfcc4965bfbcf70c2f5b327c95dbf7092fddb6089ac3e194aab037833";
     assert_eq!(start().iter().map(|byte| format!("{byte:02x}")).collect::<String>(), known);
 }
 

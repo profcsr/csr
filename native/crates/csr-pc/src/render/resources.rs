@@ -279,6 +279,13 @@ pub(super) mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
 
+    /// The tests that count on the order places are used again in, one at a time: one keeps a thousand places for good, and
+    /// may take the one another waits for. (Other tests make some meanwhile, but none of them for good, nor so many.)
+    pub(in super::super) fn in_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// An object that nobody hears of.
     pub(in super::super) fn plain(desc: [u32; 14], address: u64) -> usize {
         make(Of { desc, heap: [1, 0, 0, 1, 1], flags: 0, address, _memory: None }, None)
@@ -325,6 +332,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_object_says_what_it_was_made_of_until_it_is_gone() {
+        let _turn = in_turn();
         let heard = Arc::new(Heard(Mutex::default(), true));
         let hears: Arc<dyn Hears> = heard.clone();
         let said = || std::mem::take(&mut *heard.0.lock().unwrap());
@@ -359,15 +367,16 @@ pub(super) mod tests {
         assert!(what(0).is_none() && Name::default().what().is_none());
     }
 
-    /// Makes objects until one has the place of `gone`, as buffers of `bytes` at `address`.
+    /// Makes objects until one has the place of `gone`, as buffers of `bytes` at `address`. The caller holds [`in_turn`] from
+    /// before `gone` went.
     pub(in super::super) fn another_at(gone: usize, address: u64, bytes: u64) {
         assert!(what(gone).is_none());
-        // (Other tests make some meanwhile, but none of them for good, nor so many.)
         assert!((0..1 << 20).any(|_| buffer(address, bytes) == gone), "the place is never used again");
     }
 
     #[test]
     fn a_name_is_not_that_of_the_next_in_its_place() {
+        let _turn = in_turn();
         let o = plain(TEXTURE, 0x7000);
         let name = Name::of(o);
         assert_eq!((name.object, name.what()), (o, Some(What::Texture { desc: TEXTURE, address: 0x7000 })));

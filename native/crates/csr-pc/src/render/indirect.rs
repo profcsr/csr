@@ -460,9 +460,12 @@ mod tests {
 
     fn compiled_again(entry: &str, code: &[u8], file: &str) {
         assert!(code.starts_with(b"DXBC") && code[4..20].iter().any(|&b| b != 0), "compiled with dxil.dll beside dxc.exe");
-        const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
+        use crate::render::pipelines::tests::{DXC, dxc_is_ours};
         if !std::path::Path::new(DXC).exists() {
             eprintln!("skipped: no dxc at {DXC}");
+            return;
+        }
+        if !dxc_is_ours() {
             return;
         }
         let hlsl = concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/indirect.hlsl");
