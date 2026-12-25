@@ -37,7 +37,7 @@ struct Frame {
     panes: Vec<Arc<Pane>>,
 }
 
-/// Who makes a frame's pictures for our pacer: NVIDIA's DLSS, AMD's FSR without its swap chain ([`fsrfg::Context::generate`]), or larp's
+/// Who makes a frame's pictures for our pacer: NVIDIA's DLSS, AMD's FSR or DittoSR's without a swap chain of theirs ([`fsrfg::Context::generate`]), or larp's
 /// MVFG ([`mvfg::Context::generate`]).
 enum Maker {
     Dlss(Feature),
@@ -52,7 +52,7 @@ impl Maker {
     fn of(&self) -> MadeFor {
         match self {
             Maker::Dlss(f) => (f.of, Generator::Dlss, 0),
-            Maker::Fsr(c) => (For { size: c.of.0, format: c.of.1, render: c.of.2 }, Generator::Fsr, c.of.3),
+            Maker::Fsr(c) => (For { size: c.of.0, format: c.of.1, render: c.of.2 }, if c.ditto { Generator::Ditto } else { Generator::Fsr }, c.of.3),
             Maker::Mvfg(c) => (For { size: c.of.0, format: c.of.1, render: c.of.2 }, Generator::Mvfg, 0),
         }
     }
@@ -60,7 +60,7 @@ impl Maker {
     /// `list` is open.
     fn new(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, (of, who, marks): MadeFor) -> Result<Maker, String> {
         match who {
-            Generator::Fsr => fsrfg::Context::make(device, of.size, of.format, of.render, marks).map(Maker::Fsr),
+            Generator::Fsr | Generator::Ditto => fsrfg::Context::make(device, of.size, of.format, of.render, marks, who == Generator::Ditto).map(Maker::Fsr),
             Generator::Mvfg => mvfg::Context::make(device, of.size, of.format, of.render).map(Maker::Mvfg),
             _ => Feature::new(list, of).map(Maker::Dlss),
         }
@@ -276,11 +276,11 @@ impl State {
         let hdr10 = of.bright && of.format == DXGI_FORMAT_R10G10B10A2_UNORM && self.chain.as_ref().is_some_and(|c| c.white > 0.0);
         let who = generate::asked().1;
         let s = &inputs.said;
-        let marks = if who == Generator::Fsr { fsrfg::flags(s.inverted, s.vectors_jittered, s.vectors_size != s.render, bright) } else { 0 };
+        let marks = if matches!(who, Generator::Fsr | Generator::Ditto) { fsrfg::flags(s.inverted, s.vectors_jittered, s.vectors_size != s.render, bright) } else { 0 };
         let made_for = match who {
             // (MVFG's grid is the motion vectors'.)
             Generator::Mvfg => (For { size: of.size, format: of.format, render: s.vectors_size }, who, 0),
-            Generator::Fsr => (For { size: of.size, format: of.format, render: s.render }, who, marks),
+            Generator::Fsr | Generator::Ditto => (For { size: of.size, format: of.format, render: s.render }, who, marks),
             _ => (For { size: of.size, format: of.format, render: s.render }, Generator::Dlss, 0),
         };
         if self.generated.refused == Some(made_for) {

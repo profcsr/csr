@@ -221,9 +221,17 @@ pub(crate) fn next() -> Keys {
     if let Some(script) = &mut reader.script {
         script.advance(Instant::now(), made, world);
     }
-    reader.pads = pads::read(&mut reader.xbox);
+    let (places, fresh) = pads::read_fresh(&mut reader.xbox);
+    reader.pads = places;
+    // csr: LARP_PAD_TAPS: the presses between two frames too.
+    let game_has = focused && !out && !pads::left_out();
+    crate::pad_taps::places(&mut reader.pads, fresh, game_has);
     let now = reader.began.elapsed().as_micros() as u64;
-    let Pads { all, used } = reader.pads(playstation::mode(), focused && !pads::left_out(), now, playstation::pads_into);
+    let hid = |into: &mut Vec<(u64, PadState)>| {
+        playstation::pads_into(into);
+        crate::pad_taps::reports(into, game_has);
+    };
+    let Pads { all, used } = reader.pads(playstation::mode(), focused && !pads::left_out(), now, hid);
     rumble::route(&reader.motors);
     let (all, asked) = reader.asks(out, all, Instant::now());
     *lock(&PADS_NOW) = all;

@@ -24,6 +24,15 @@
     0xbc76c37f9fa3672b, // CS_GenerateShadowMasks
     0x12b0005a30bc18a9, // CS_GenerateShadowMasks_Raytraced
     0x2cc4c197ee29e291, // CS_Tiling_Generate_Opaque
+    // - TemporalResolve1_Alpha and the three TemporalResolve1 siblings: the same reads of the
+    //   cache of texels by the lanes without work as CS_TemporalResolve2_Opaque_FrameStatistics
+    //   (the reads' places with `by_hash/reflections.rs`, whose rules widen that cache). From
+    //   tequila (recompdev/tequila main d2f9bf172d: frontier 96e6ddc, larp PR #4059, and NEAT v0.2.0
+    //   0a8b11c), GPL-3.0-or-later.
+    0x34992f2b65a789a5, // TemporalResolve1_Alpha
+    0x0ffd3b911e35e7d0, // CS_TemporalResolve1_Opaque_FrameStatistics
+    0x6547aeeef562cc81, // CS_TemporalResolve1_Opaque
+    0xcdaa46da629ca631, // CS_TemporalResolve1_Water
     // - CS_DensityShadowMapMips: three reductions through LDS, each under an EXEC that a
     //   `v_cmpx_eq_u32` on the lane's coordinate bits narrows in front of an `s_cbranch_execz`
     //   the translation leaves out (0xf4 / 0xf8 with the reads 0x11c-0x188, 0x1e4 / 0x1e8 with

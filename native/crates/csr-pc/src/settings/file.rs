@@ -2,7 +2,7 @@
 //! headers, with `;` or `#` comments. Kept as its lines, so that a value
 //! changed from the menu replaces its one line and every comment stays.
 
-use csr_game::settings::{Page, SETTINGS, Setting, When, renamed_key};
+use csr_game::settings::{Page, SETTINGS, Setting, When, renamed_line};
 
 pub(super) struct File {
     bom: bool,
@@ -29,6 +29,14 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     Some((key.trim(), value.trim()))
 }
 
+/// csr: a `key = value` line's inline comment, from its `;` or `#` on (what [`entry`] leaves out of the value), trailing spaces left out.
+/// As the menu's own writer (`panels/f1/file.rs`) keeps it; after vodka v0.9.1 (#4949, rdj415), GPL-3.0-or-later.
+fn inline_comment(line: &str) -> Option<&str> {
+    let (_, value) = line.split_once('=')?;
+    let at = value.find([';', '#'])?;
+    Some(value[at..].trim_end())
+}
+
 /// The section a page's options are in.
 pub(super) fn section(page: Page) -> &'static str {
     match page {
@@ -46,11 +54,8 @@ impl File {
             newline: if text.contains("\r\n") { "\r\n" } else { "\n" },
             lines: text
                 .lines()
-                .map(|l| match entry(l).and_then(|(k, _)| renamed_key(k).map(|new| (k, new))) {
-                    // (An option's former name is read, and written again, as the one it has now.)
-                    Some((old, new)) => l.replacen(old, new, 1),
-                    None => l.to_owned(),
-                })
+                // (An option's former name is read, and written again, as the one it has now.)
+                .map(|l| entry(l).and_then(|(k, v)| renamed_line(l, k, v)).unwrap_or_else(|| l.to_owned()))
                 .collect(),
         }
     }
@@ -78,7 +83,8 @@ impl File {
 
     /// `key = value` in place of the key's last line; a key the file does
     /// not have goes at the end of its section, a section it does not have
-    /// at the end of the file.
+    /// at the end of the file. The replaced line's inline comment stays
+    /// after the new value.
     pub(super) fn set(&mut self, key: &str, value: &str, section: &str) {
         let line = format!("{key} = {value}");
         if let Some(i) = self
@@ -86,7 +92,10 @@ impl File {
             .iter()
             .rposition(|l| entry(l).is_some_and(|(k, _)| k == key))
         {
-            self.lines[i] = line;
+            self.lines[i] = match inline_comment(&self.lines[i]) {
+                Some(comment) => format!("{line} {comment}"),
+                None => line,
+            };
             return;
         }
         let header = format!("[{section}]");
@@ -189,4 +198,23 @@ pub(super) fn default_text() -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_value_keeps_its_lines_inline_comment() {
+        let mut f = File::parse("[picture]\nfps_cap = 30   ; my cap\nhdr = off\n# all of it\nvsync = on#why\n");
+        f.set("fps_cap", "60", "picture");
+        f.set("hdr", "on", "picture");
+        f.set("vsync", "off", "picture");
+        let text = f.text();
+        assert!(text.contains("fps_cap = 60 ; my cap"), "{text}");
+        assert!(text.contains("hdr = on\n") || text.contains("hdr = on\r\n"), "{text}");
+        assert!(text.contains("# all of it"), "{text}");
+        assert!(text.contains("vsync = off #why"), "{text}");
+        assert_eq!(inline_comment("a = b"), None);
+    }
 }

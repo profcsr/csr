@@ -107,7 +107,7 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     fill(&gpu, &whose, DXGI_FORMAT_R32_UINT, 4, |x, _| if x < 8 { 0x2000_0000 } else { 0 });
     fill(&gpu, &depth, DXGI_FORMAT_R32_TYPELESS, 4, |_, _| 0.01f32.to_bits());
     let mut guides = None;
-    gpu.run(|l| guides = Some(super::guides(&gpu.device, l, &found, SIZE).unwrap()));
+    gpu.run(|l| guides = Some(super::guides(&gpu.device, l, &found, SIZE, None).unwrap()));
     let read = |t: &ID3D12Resource, format: DXGI_FORMAT, bytes: u32| {
         let buffer = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, (PITCH * SIZE[1]).into(), D3D12_RESOURCE_FLAG_NONE);
         gpu.copy_rows(t, &buffer, format, SIZE, PITCH, false);

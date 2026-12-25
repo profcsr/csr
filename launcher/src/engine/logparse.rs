@@ -42,6 +42,12 @@ pub struct Summary {
     pub panicked: bool,
     /// The first line that told of a crash, trimmed, for display.
     pub crash_line: Option<String>,
+    /// The run's most card memory, said as the game ended: `(most MiB,
+    /// budget then MiB, looks over the budget, looks)`.
+    pub card_memory: Option<(u64, u64, u64, u64)>,
+    /// What the program's crash report knows of the crash's place: its
+    /// cause and what helps (its `known:` and `what helps:` lines).
+    pub known: Option<(String, String)>,
     /// The native program wrote this log.
     pub native: bool,
     /// The gates since the start, from the last gates line: draws and
@@ -98,10 +104,21 @@ impl Summary {
         Some(self.counted_fps()? * (fg.real + fg.generated) as f64 / fg.real as f64)
     }
 
-    /// What only the native program's console output has: a panic.
+    /// What only the native program's console output has: a panic, and
+    /// the crash report's known cause (its first).
     pub fn add_console(&mut self, text: &str) {
+        let mut cause: Option<String> = None;
         for raw in text.lines() {
             let clean = strip_ansi(raw);
+            if self.known.is_none() {
+                let t = clean.trim();
+                if let Some(c) = t.strip_prefix("known: ") {
+                    cause = Some(c.trim().to_owned());
+                } else if let (Some(help), Some(c)) = (t.strip_prefix("what helps: "), cause.take())
+                {
+                    self.known = Some((shorten(&c, 300), shorten(help.trim(), 300)));
+                }
+            }
             if clean.to_ascii_lowercase().contains("panicked at") {
                 self.panicked = true;
                 if self.crash_line.is_none() {
@@ -153,6 +170,9 @@ pub fn summarize(text: &str) -> Summary {
         }
         if let Some(w) = crate::system::card_writes_of(line) {
             s.card_writes = Some(w);
+        }
+        if let Some(m) = native::card_memory_of(line) {
+            s.card_memory = Some(m);
         }
         let lower = line.to_ascii_lowercase();
         let removed = DEVICE_REMOVED.iter().any(|m| lower.contains(m));
@@ -443,10 +463,42 @@ mod tests {
         // A panic is only in the console output.
         let mut s = summarize(NATIVE);
         s.add_console("\u{1b}[31mthread 'main' panicked at crates\\x.rs:1:1:\u{1b}[0m\nboom\n");
+        assert_eq!(s.known, None);
         assert!(s.panicked && s.crashed());
         // Larp's log has none of these.
         let l = summarize(SAMPLE);
         assert!(!l.native && l.gates.is_none() && l.fg.is_none() && !l.developer_mode);
+    }
+
+    #[test]
+    fn the_runs_most_card_memory_is_read() {
+        let s = summarize(
+            "2026-12-25T10:00:00Z  INFO csr_pc::render::vram_peak: PC renderer: card memory at the most: 11500 MiB of a 11200 MiB budget (the least budget 10800 MiB), over the budget in 1 of 3 looks\n",
+        );
+        assert_eq!(s.card_memory, Some((11500, 11200, 1, 3)));
+        assert_eq!(
+            summarize("card memory at the most: 5 MiB\n").card_memory,
+            None
+        );
+    }
+
+    #[test]
+    fn the_crash_reports_known_cause_is_read_from_the_console() {
+        let mut s = Summary::default();
+        s.add_console(
+            "unhandled exception 0x80000003 at title+0x1330a44\n  rax 0x0\n  known: an archive file of the game is damaged\n  what helps: check the game's files\n  #0  title+0x1330a44\n  known: another\n  what helps: no\n",
+        );
+        assert_eq!(
+            s.known,
+            Some((
+                "an archive file of the game is damaged".into(),
+                "check the game's files".into()
+            ))
+        );
+        // A "what helps" with no cause before it is none.
+        let mut s = Summary::default();
+        s.add_console("  what helps: x\n");
+        assert_eq!(s.known, None);
     }
 
     #[test]

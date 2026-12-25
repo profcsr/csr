@@ -178,7 +178,8 @@ fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
 
 /// The script's pad.
 pub(super) struct Scripted {
-    started: Instant,
+    /// What the script's seconds count from; `None`: a scene's clock not named yet ([`script_anchor`], csr).
+    started: Option<Instant>,
     /// Steps still to happen, in file order.
     pending: Vec<Step>,
     buttons: u32,
@@ -189,7 +190,7 @@ pub(super) struct Scripted {
 }
 
 impl Scripted {
-    fn new(started: Instant, steps: Vec<Step>) -> Self {
+    fn new(started: Option<Instant>, steps: Vec<Step>) -> Self {
         Self { started, pending: steps, buttons: 0, releases: Vec::new(), sticks: [None; 2], triggers: [None; 2] }
     }
 
@@ -207,7 +208,16 @@ impl Scripted {
         if self.pending.is_empty() {
             return;
         }
-        let elapsed = now.saturating_duration_since(self.started);
+        // csr: LARP_INPUT_ANCHOR_QPC: no step before the scene's clock is named.
+        let started = match self.started {
+            Some(started) => started,
+            None => {
+                let Some(origin) = script_anchor() else { return };
+                self.started = Some(origin);
+                origin
+            }
+        };
+        let elapsed = now.saturating_duration_since(started);
         let due = |s: &Step| match s.when {
             When::Seconds(at) => elapsed >= at,
             When::Frame(at) => frame >= at,
@@ -261,6 +271,38 @@ impl Scripted {
             right_y,
         }
     }
+}
+
+/// csr: a scene's clock (Dagorhir 0283772231, its `benchmarks/downtown`): a script whose first line begins `# armed ` and that is started
+/// with `LARP_INPUT_ANCHOR_QPC` set counts its seconds not from the process's start but from the moment a plugin in the process names
+/// later, by writing that variable a `QueryPerformanceCounter` value of the past (the scene's origin). Until the variable holds one, no step
+/// happens; the time between the origin and the frame that reads it is counted, so that delay does not move the steps. Tests only.
+/// Lineage: larp (`gameinput/script.rs`, larp-amd picks155x), GPL-3.0-or-later, with its tests.
+fn waits_for_anchor(text: &str, variable_set: bool) -> bool {
+    text.starts_with("# armed ") && variable_set
+}
+
+/// How long ago the origin `origin` was, for counter ticks `ticks` now at `hz` a second; `None` for a value that is no past moment of this
+/// counter (the placeholder the variable holds until the plugin writes it).
+fn anchor_elapsed(origin: i64, ticks: i64, hz: i64) -> Option<Duration> {
+    if hz <= 0 || origin <= 0 || origin > ticks {
+        return None;
+    }
+    Some(Duration::from_secs_f64((ticks - origin) as f64 / hz as f64))
+}
+
+/// The scene's origin a plugin wrote into `LARP_INPUT_ANCHOR_QPC`, as an [`Instant`]; `None` until it holds one.
+fn script_anchor() -> Option<Instant> {
+    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let origin = std::env::var("LARP_INPUT_ANCHOR_QPC").ok()?.trim().parse::<i64>().ok()?;
+    let (mut ticks, mut hz) = (0i64, 0i64);
+    // SAFETY: both pointers refer to writable counters.
+    if unsafe { QueryPerformanceFrequency(&mut hz) == 0 || QueryPerformanceCounter(&mut ticks) == 0 } {
+        return None;
+    }
+    let start = Instant::now().checked_sub(anchor_elapsed(origin, ticks, hz)?)?;
+    tracing::info!(origin, hz, "input script: its seconds count from the scene's clock (LARP_INPUT_ANCHOR_QPC)");
+    Some(start)
 }
 
 /// When the process was created; the script's seconds count from it.
@@ -325,7 +367,8 @@ pub(super) fn load() -> Option<Scripted> {
                 process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
                 "input script: played on pad slot 0, which is connected from now on"
             );
-            Some(Scripted::new(started, steps))
+            let waits = waits_for_anchor(&text, std::env::var_os("LARP_INPUT_ANCHOR_QPC").is_some()); // csr
+            Some(Scripted::new((!waits).then_some(started), steps))
         }
         Err((line, e)) => {
             tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
@@ -336,12 +379,37 @@ pub(super) fn load() -> Option<Scripted> {
 
 #[cfg(test)]
 pub(crate) fn from_text(text: &str) -> Scripted {
-    Scripted::new(Instant::now(), parse(text).unwrap())
+    Scripted::new(Some(Instant::now()), parse(text).unwrap())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_armed_script_waits_for_a_scenes_clock_only_when_asked() {
+        assert!(waits_for_anchor("# armed 194.3\n185.3s stick r 0.5 0\n", true));
+        assert!(!waits_for_anchor("# armed 194.3\n185.3s stick r 0.5 0\n", false));
+        assert!(!waits_for_anchor("# load the save\n50s press A\n", true));
+        assert!(!waits_for_anchor("50s press A\n# armed 1\n", true));
+    }
+
+    #[test]
+    fn the_scenes_origin_is_a_past_moment_of_the_counter() {
+        assert_eq!(anchor_elapsed(1_000, 25_001_000, 10_000_000), Some(Duration::from_secs_f64(2.5)));
+        assert_eq!(anchor_elapsed(5, 5, 10), Some(Duration::ZERO));
+        assert_eq!(anchor_elapsed(0, 100, 10), None);
+        assert_eq!(anchor_elapsed(101, 100, 10), None);
+        assert_eq!(anchor_elapsed(1, 100, 0), None);
+    }
+
+    #[test]
+    fn a_script_without_its_clock_does_nothing_yet() {
+        let mut script = Scripted::new(None, parse("0s down A").unwrap());
+        // (No LARP_INPUT_ANCHOR_QPC in the tests' environment.)
+        script.advance(Instant::now(), 10, false);
+        assert_eq!(script.over(PadState::default()).buttons, 0);
+    }
 
     const SCRIPT: &str = "\
 # through the menus
@@ -370,7 +438,7 @@ f130 stick l 0 0
     #[test]
     fn a_script_plays_on_top_of_the_pad_but_never_over_a_hand() {
         let begun = Instant::now();
-        let mut script = Scripted::new(begun, parse(SCRIPT).unwrap());
+        let mut script = Scripted::new(Some(begun), parse(SCRIPT).unwrap());
         // (A worn stick that does not come quite to its rest is no hand.)
         let held = PadState { buttons: B, left_x: -0.2, right_x: 0.25, right_trigger: 0.1, ..PadState::default() };
         let mut at = |ms, frame| {
@@ -394,7 +462,7 @@ f130 stick l 0 0
     fn a_short_press_shows_in_a_long_frame_and_menu_steps_end_with_the_world() {
         let begun = Instant::now();
         let ms = Duration::from_millis;
-        let mut script = Scripted::new(begun, parse("1s press A 20\n2s press B 20 menu\n3s press X menu").unwrap());
+        let mut script = Scripted::new(Some(begun), parse("1s press A 20\n2s press B 20 menu\n3s press X menu").unwrap());
         script.advance(begun + ms(1500), 1, false);
         assert_eq!(script.buttons, A);
         script.advance(begun + ms(2600), 2, false);

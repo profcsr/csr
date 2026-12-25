@@ -10,7 +10,8 @@
 //! at runtime from the title's own loaded in-memory `SetEntry` / `CycleEntry` /
 //! `DayPattern` tables — no title data tables or asset strings are embedded.
 //!
-//! Opt-in: the fixes are installed only when `HUSTLER_WEATHER_FIX=1` and this
+//! Opt-in: the fixes are installed only when the settings' `weather_fix` row
+//! is on (or `HUSTLER_WEATHER_FIX=1`, which goes first) and this
 //! build has a weather hook table (`csr_game::hooks::Hooks::weather`). They
 //! are not installed, and no state of theirs is armed, otherwise.
 
@@ -1100,9 +1101,17 @@ fn parse_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 
+/// Whether the fixes are asked for: `HUSTLER_WEATHER_FIX` where it is set, else the settings' `weather_fix` row (larp's; off by
+/// default).
 pub(super) fn asked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_enabled(std::env::var("HUSTLER_WEATHER_FIX").ok().as_deref()))
+    static VAR: OnceLock<Option<bool>> = OnceLock::new();
+    let var = *VAR.get_or_init(|| std::env::var("HUSTLER_WEATHER_FIX").ok().map(|v| parse_enabled(Some(&v))));
+    asked_of(var, || crate::settings::wanted(csr_game::settings::Target::Ours(csr_game::settings::Ours::WeatherFix)))
+}
+
+/// [`asked`] of the variable (`None`: unset) and the row's value (`None`: not chosen).
+fn asked_of(var: Option<bool>, row: impl FnOnce() -> Option<f64>) -> bool {
+    var.unwrap_or_else(|| row() == Some(1.0))
 }
 
 /// Atomically places the 1 byte patch + 10 detours; if ANY site fails to patch
@@ -1162,7 +1171,7 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
 /// Call before the title runs.
 pub(super) fn install(base: usize) {
     if !asked() {
-        tracing::debug!("weather: not installed (HUSTLER_WEATHER_FIX=1 installs the fixes)");
+        tracing::debug!("weather: not installed (the weather_fix row or HUSTLER_WEATHER_FIX=1 installs the fixes)");
         return;
     }
     let Some(w) = csr_game::hooks::hooks(crate::title::BUILD).and_then(|h| h.weather) else {
@@ -1288,7 +1297,7 @@ pub(super) fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AT, AtomicUsize, Ordering, install_all_atomic, parse_enabled};
+    use super::{AT, AtomicUsize, Ordering, asked_of, install_all_atomic, parse_enabled};
 
     /// The fixes are opt-in: unset, and everything but `1`, leaves the title
     /// exactly as it is.
@@ -1301,6 +1310,16 @@ mod tests {
         assert!(!parse_enabled(Some("true")));
         assert!(parse_enabled(Some("1")));
         assert!(parse_enabled(Some(" 1 ")));
+    }
+
+    /// The variable goes first; unset, the `weather_fix` row says, off unless chosen on.
+    #[test]
+    fn the_variable_goes_first_then_the_row() {
+        assert!(!asked_of(None, || None));
+        assert!(!asked_of(None, || Some(0.0)));
+        assert!(asked_of(None, || Some(1.0)));
+        assert!(!asked_of(Some(false), || Some(1.0)));
+        assert!(asked_of(Some(true), || unreachable!()));
     }
 
     /// If any detour fails mid-install, every previously placed patch/detour

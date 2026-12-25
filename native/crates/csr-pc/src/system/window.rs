@@ -10,7 +10,8 @@ use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_F10};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -122,16 +123,94 @@ fn place(picture: [i32; 2], work: &RECT, frame: [i32; 2]) -> RECT {
     RECT { left, top, right: left + w, bottom: top + h }
 }
 
-/// A screen: all of it, and what the taskbar leaves of it.
+/// A screen: all of it, and what the taskbar leaves of it. Before there is a window (`of` none): the one `LARP_MONITOR` names, if it does.
 fn screen(of: HWND, otherwise: u32) -> (HMONITOR, RECT, RECT) {
     // SAFETY: plain questions; the answer goes into a structure that says its size.
     unsafe {
-        let monitor = MonitorFromWindow(of, otherwise);
+        let chosen = if of.is_null() { chosen_screen() } else { None };
+        let monitor = chosen.map_or_else(|| MonitorFromWindow(of, otherwise), |m| m as HMONITOR);
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(monitor, &mut info);
         (monitor, info.rcMonitor, info.rcWork)
     }
+}
+
+// ---- The screen it opens on ---------------------------------------------------------------------------------------------------------------
+
+/// One of the screens there are: Windows' name of it (`\\.\DISPLAY2`), whether it is the main one, and its handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Screen {
+    device: String,
+    primary: bool,
+    monitor: isize,
+}
+
+/// The screens in the order `LARP_MONITOR`'s numbers count them: the main one first, then by name.
+fn in_order(mut screens: Vec<Screen>) -> Vec<Screen> {
+    screens.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.device.to_ascii_lowercase().cmp(&b.device.to_ascii_lowercase())));
+    screens
+}
+
+/// The screen `asked` names (its number from 1 in [`in_order`]'s order, or its name); none for nothing, `primary`, or one there is not.
+fn named<'a>(asked: &str, screens: &'a [Screen]) -> Option<&'a Screen> {
+    let asked = asked.trim();
+    if asked.is_empty() || asked.eq_ignore_ascii_case("primary") {
+        return None;
+    }
+    match asked.parse::<usize>() {
+        Ok(n) => n.checked_sub(1).and_then(|i| screens.get(i)),
+        Err(_) => screens.iter().find(|s| s.device.eq_ignore_ascii_case(asked)),
+    }
+}
+
+fn screens() -> Vec<Screen> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> i32 {
+        // SAFETY: the list below, alive for the call.
+        let list = unsafe { &mut *(list as *mut Vec<Screen>) };
+        // SAFETY: a structure of the size it says.
+        let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: as above.
+        if unsafe { GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast::<MONITORINFO>()) } != 0 {
+            let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+            list.push(Screen {
+                device: String::from_utf16_lossy(&info.szDevice[..len]),
+                primary: info.monitorInfo.dwFlags & 1 != 0,
+                monitor: monitor as isize,
+            });
+        }
+        1
+    }
+    let mut list = Vec::new();
+    // SAFETY: the callback writes only into `list`, which outlives the call.
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), std::ptr::from_mut(&mut list) as LPARAM) };
+    in_order(list)
+}
+
+/// The screen the window opens on (`LARP_MONITOR`: a number from 1, the main screen first and the others by name, or Windows' name of one,
+/// `\\.\DISPLAY2`; unset or `primary`: the main one, as without it). A screen there is not is said once, and the main one is taken. Covering
+/// it, the window covers that screen; Alt+Enter and the ordinary window go on from the screen the window is on. From larp-more-better v0.8.1
+/// (REA, `crates/larp-gpu/src/monitor.rs`, GPL-3.0-or-later).
+fn chosen_screen() -> Option<isize> {
+    static CHOSEN: OnceLock<Option<isize>> = OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        let asked = std::env::var("LARP_MONITOR").ok()?;
+        if asked.trim().is_empty() || asked.trim().eq_ignore_ascii_case("primary") {
+            return None;
+        }
+        let all = screens();
+        match named(&asked, &all) {
+            Some(s) => {
+                tracing::info!("window: on the screen {} (LARP_MONITOR={}){}", s.device, asked.trim(), if s.primary { ", the main one" } else { "" });
+                Some(s.monitor)
+            }
+            None => {
+                tracing::warn!("window: no screen {:?} (LARP_MONITOR); there are {:?}; on the main one", asked.trim(), all.iter().map(|s| s.device.as_str()).collect::<Vec<_>>());
+                None
+            }
+        }
+    })
 }
 
 fn picture() -> [i32; 2] {
@@ -140,10 +219,53 @@ fn picture() -> [i32; 2] {
 }
 
 fn ordinary_place(of: HWND) -> RECT {
+    place(picture(), &screen(of, MONITOR_DEFAULTTOPRIMARY).2, ordinary_frame())
+}
+
+/// What an ordinary window's edges and title take.
+fn ordinary_frame() -> [i32; 2] {
     let mut frame = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: a plain question.
     unsafe { AdjustWindowRectEx(&mut frame, ORDINARY, 0, 0) };
-    place(picture(), &screen(of, MONITOR_DEFAULTTOPRIMARY).2, size(&frame))
+    size(&frame)
+}
+
+fn rect_of([left, top, right, bottom]: [i32; 4]) -> RECT {
+    RECT { left, top, right, bottom }
+}
+
+/// The screen a place is on (or nearest to): all of it, and what the taskbar leaves of it; none where no screen shows any of it.
+fn screen_of(r: &RECT) -> Option<(RECT, RECT)> {
+    // SAFETY: plain questions; the answer goes into a structure that says its size.
+    unsafe {
+        let monitor = MonitorFromRect(r, MONITOR_DEFAULTTONULL);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some((info.rcMonitor, info.rcWork))
+    }
+}
+
+/// csr: the screen covered last (`window_place`), if it is there still: all of it as it is now. None where `LARP_MONITOR` names a screen
+/// there is: that one comes first.
+fn kept_screen() -> Option<RECT> {
+    if chosen_screen().is_some() {
+        return None;
+    }
+    screen_of(&rect_of(super::window_place::kept_screen()?)).map(|(all, _)| all)
+}
+
+/// csr: the ordinary window's place from the last start (`window_place`), given the pictures' shape, if a screen shows it.
+fn kept_ordinary() -> Option<RECT> {
+    let kept = super::window_place::kept().ordinary?;
+    let (_, work) = screen_of(&rect_of(kept))?;
+    Some(rect_of(super::window_place::refit(kept, picture(), ordinary_frame(), size(&work))))
+}
+
+fn corners(r: &RECT) -> [i32; 4] {
+    [r.left, r.top, r.right, r.bottom]
 }
 
 fn move_to(window: HWND, r: &RECT, more: SET_WINDOW_POS_FLAGS) {
@@ -163,6 +285,7 @@ fn cover(window: HWND, more: SET_WINDOW_POS_FLAGS) {
     let on = its_screen(window);
     // (Before it moves: that brings messages which ask for it.)
     *lock(&SCREEN) = on;
+    super::window_place::note(|kept| kept.screen = Some(on.1)); // csr: LARP_WINDOW_PLACE
     let [left, top, right, bottom] = on.1;
     move_to(window, &RECT { left, top, right, bottom }, more);
 }
@@ -191,6 +314,9 @@ fn change(window: HWND, whole: bool) {
         // SAFETY: as above.
         let known = unsafe { IsZoomed(window) == 0 && IsIconic(window) == 0 && GetWindowRect(window, &mut now) != 0 };
         *lock(&BEFORE) = known.then_some(now);
+        if known {
+            super::window_place::note(|kept| kept.ordinary = Some(corners(&now))); // csr: LARP_WINDOW_PLACE
+        }
         style(BARE);
         cover(window, SWP_FRAMECHANGED);
     } else {
@@ -221,7 +347,12 @@ extern "system" fn create(
 ) -> HWND {
     shows(crate::render::meant_for([width as u32, height as u32]));
     let whole = BEGINS_WHOLE.load(Acquire);
-    let at = if whole { screen(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY).1 } else { ordinary_place(std::ptr::null_mut()) };
+    // csr: where it was the last time (LARP_WINDOW_PLACE), else as without.
+    let at = if whole {
+        kept_screen().unwrap_or_else(|| screen(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY).1)
+    } else {
+        kept_ordinary().unwrap_or_else(|| ordinary_place(std::ptr::null_mut()))
+    };
     let [w, h] = size(&at);
     let style = if whole { BARE } else { ORDINARY };
     let none = std::ptr::null_mut();
@@ -230,12 +361,40 @@ extern "system" fn create(
     if !window.is_null() {
         WHOLE.store(whole, Release);
         *lock(&SCREEN) = its_screen(window);
+        if whole {
+            let on = its_screen(window).1;
+            super::window_place::note(|kept| kept.screen = Some(on)); // csr: LARP_WINDOW_PLACE
+        }
         WINDOW.store(window as isize, Release);
         super::comfort::dress(window);
         super::iconed(window);
+        detach_ime(window); // csr: LARP_IME_DETACH
         tracing::info!("window: {w}x{h} at {},{} for pictures of {width}x{height}; {}", at.left, at.top, if whole { "it covers its screen" } else { "an ordinary one" });
     }
     window
+}
+
+/// csr: whether `LARP_IME_DETACH` (its value) keeps the input method on the game window: an off word.
+fn ime_kept(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// csr: the game window has no input method, so a CJK one (Microsoft Pinyin, Sogou, the Japanese and Korean ones) never opens its
+/// candidate box or takes WASD and Shift in play; the game reads keys, never composed text. `LARP_IME_DETACH=0` keeps it. Only this
+/// window: our other windows and the rest of the desktop keep theirs.
+///
+/// Lineage: larp (`crates/larp-hle/src/modules/lifecycle.rs` `detach_ime`, larp-amd picks155x), GPL-3.0-or-later.
+fn detach_ime(window: HWND) {
+    if window.is_null() || ime_kept(std::env::var("LARP_IME_DETACH").ok().as_deref()) {
+        return;
+    }
+    #[link(name = "imm32")]
+    unsafe extern "system" {
+        fn ImmAssociateContextEx(hwnd: HWND, himc: *mut c_void, flags: u32) -> i32;
+    }
+    // SAFETY: the window just made, on its thread; a null context with no flags detaches the input method from this window only.
+    let done = unsafe { ImmAssociateContextEx(window, std::ptr::null_mut(), 0) } != 0;
+    tracing::info!("window: input method {} (LARP_IME_DETACH=0 keeps it)", if done { "detached, keys go to the game as they are" } else { "not detached: Windows refused" });
 }
 
 /// (It is shown, and comes to the front, however the engine wishes to show it.)
@@ -317,6 +476,7 @@ fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Opti
         return Some(0);
     }
     crate::panels::pointer(window, message, wparam, lparam);
+    crate::render::reflex::window_message(message);
     if crate::panels::message(message, wparam, lparam) {
         return Some(0);
     }
@@ -346,7 +506,16 @@ fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Opti
         // SAFETY: plain calls for the game's window, on its own thread.
         WM_ENTERSIZEMOVE => _ = unsafe { SetTimer(window, HELD, 1000, None) },
         // SAFETY: as above.
-        WM_EXITSIZEMOVE => _ = unsafe { KillTimer(window, HELD) },
+        WM_EXITSIZEMOVE => {
+            // SAFETY: as above.
+            unsafe { KillTimer(window, HELD) };
+            // csr: where the player left the ordinary window (LARP_WINDOW_PLACE).
+            let mut now = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: plain questions about the game's window.
+            if !whole && unsafe { IsZoomed(window) == 0 && IsIconic(window) == 0 && GetWindowRect(window, &mut now) != 0 } {
+                super::window_place::note(|kept| kept.ordinary = Some(corners(&now)));
+            }
+        }
         WM_TIMER if wparam == HELD => {
             GOES_ON.get().inspect(|says| says());
             return Some(0);
@@ -390,10 +559,31 @@ pub(crate) fn larger_than_screen([width, height]: [u32; 2]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_screen_is_named_by_its_number_main_first_or_by_its_name() {
+        let screen = |device: &str, primary: bool, monitor: isize| Screen { device: device.into(), primary, monitor };
+        let all = in_order(vec![screen(r"\\.\DISPLAY3", false, 3), screen(r"\\.\DISPLAY2", true, 2), screen(r"\\.\DISPLAY1", false, 1)]);
+        assert_eq!(all.iter().map(|s| s.monitor).collect::<Vec<_>>(), [2, 1, 3]);
+        assert_eq!(named("1", &all).map(|s| s.monitor), Some(2));
+        assert_eq!(named(" 3 ", &all).map(|s| s.monitor), Some(3));
+        assert_eq!(named(r"\\.\display1", &all).map(|s| s.monitor), Some(1));
+        for none in ["", "primary", "0", "4", r"\\.\DISPLAY9"] {
+            assert_eq!(named(none, &all), None, "{none:?}");
+        }
+    }
+
     use super::*;
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT { left, top, right, bottom }
+    }
+
+    #[test]
+    fn the_input_method_is_detached_unless_an_off_word_keeps_it() {
+        assert!(!ime_kept(None));
+        assert!(!ime_kept(Some("1")));
+        assert!(ime_kept(Some(" 0 ")));
+        assert!(ime_kept(Some("off")));
     }
 
     #[test]

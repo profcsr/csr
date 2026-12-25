@@ -930,8 +930,16 @@ impl App {
             return;
         }
         crate::tools::launchlog::build(&self.engine_path());
+        // The player's own OptiScaler beside the program as its option (the
+        // F10 row) asks, before the check for DLLs that are not csr's.
+        if let Some(bin) = self.engine_path().parent() {
+            let step = engine::env::arrange_optiscaler(bin, self.settings.is_on("optiscaler"));
+            if let Some(line) = step.line() {
+                crate::tools::launchlog::info("start", &line);
+            }
+        }
         if let Err(e) = engine::plan(&self.settings, &self.folders, mode, self.pc()) {
-            return self.error(tr(e.message_key()));
+            return self.error(e.message());
         }
         // The profile's rows go into the program's files first: what they say
         // decides the prepared pipelines too.
@@ -998,7 +1006,7 @@ impl App {
     fn launch(&mut self, mode: Mode) {
         let mut plan = match engine::plan(&self.settings, &self.folders, mode, self.pc()) {
             Ok(p) => p,
-            Err(e) => return self.error(tr(e.message_key())),
+            Err(e) => return self.error(e.message()),
         };
         // The compile-only run: all threads but two, or every one at high priority.
         if mode == Mode::PrepareShaders {
@@ -1038,7 +1046,7 @@ impl App {
         let s = console_test::clean_settings(&self.settings, console);
         let plan = match engine::plan(&s, &self.folders, Mode::Play, self.pc()) {
             Ok(p) => p,
-            Err(e) => return self.error(tr(e.message_key())),
+            Err(e) => return self.error(e.message()),
         };
         // Never compile while playing: this run's options need their own prepared shaders.
         if self.settings.shaders_key.is_empty()
@@ -1141,7 +1149,11 @@ impl App {
                 // A change made in the game's menu stays the profile's.
                 let dir = self.folders.title_data(&self.settings.game_folder());
                 engine::native::sync_profile(&mut self.settings, &dir);
-                engine::native::sync_options(&mut self.settings, &dir);
+                engine::native::sync_options(
+                    &mut self.settings,
+                    &dir,
+                    session.mode == Mode::SafePlay,
+                );
             }
             Some(Run::ConsoleTest { console }) => {
                 self.finish_console_test(console, frames.as_ref(), summary.all_gates());

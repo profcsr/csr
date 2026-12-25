@@ -26,6 +26,7 @@ struct Can {
     mesh: i32,
     rays: i32,
     barriers: bool,
+    /// The processor writes the card's own memory in place (Resizable BAR); without it the renderer runs on ordinary memory ([`cvv::shared`]).
     in_place: bool,
 }
 
@@ -68,7 +69,6 @@ impl Can {
             (self.mesh >= D3D12_MESH_SHADER_TIER_1.0, "mesh shaders"),
             (self.rays >= D3D12_RAYTRACING_TIER_1_1.0, "ray tracing out of ordinary programs (DXR 1.1)"),
             (self.barriers, "enhanced barriers"),
-            (self.in_place, "memory the processor writes in place (is Resizable BAR on in the computer's firmware?)"),
         ]
         .into_iter()
         .filter(|(can, _)| !can)
@@ -84,6 +84,8 @@ pub(super) struct Card {
     pub(super) memory: u64,
     /// Whose card it is (PCI vendor id).
     pub(super) vendor: u32,
+    /// Its name, as Windows gives it.
+    pub(super) name: String,
     /// Which of AMD's architectures, if it is one of theirs ([`arch_of`]).
     #[allow(dead_code, reason = "read by the kinds of programs of the translator's phase; the log has it now")]
     pub(super) arch: Arch,
@@ -433,8 +435,7 @@ pub(super) fn make() -> Result<(), String> {
         let can = Can::of(&device, said.VendorId);
         let lacks = can.lacks();
         if !lacks.is_empty() {
-            let advice = if can.in_place { String::new() } else { cvv::advice(said.VendorId) };
-            refused.push(format!("{name} does not have {}{advice}", lacks.join(", ")));
+            refused.push(format!("{name} does not have {}", lacks.join(", ")));
             continue;
         }
         hear(&device);
@@ -458,7 +459,9 @@ pub(super) fn make() -> Result<(), String> {
             format!(", {}{}", arch.name(), if by_name { " (by its name)" } else { "" })
         };
         tracing::info!("PC renderer: the card: {name}{arch_line}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
-        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, vendor: said.VendorId, arch, _samplers: samplers });
+        cvv::say(&device, said.VendorId);
+        super::drivercache::start(said.VendorId == driver_profile::NVIDIA);
+        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, vendor: said.VendorId, name, arch, _samplers: samplers });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
@@ -470,10 +473,11 @@ mod tests {
 
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
-        assert_eq!(Can::default().lacks().len(), 7);
+        assert_eq!(Can::default().lacks().len(), 6);
         let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true };
         assert_eq!(enough.lacks(), Vec::<&str>::new());
-        assert_eq!(Can { rays: 10, in_place: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["ray tr", "memory"]);
+        // (Without Resizable BAR it runs on ordinary memory.)
+        assert_eq!(Can { rays: 10, in_place: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["ray tr"]);
     }
 
     #[test]

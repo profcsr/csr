@@ -382,7 +382,7 @@ fn in_play(base: usize) -> bool {
 }
 
 /// Whether the supported title has a local player and gameplay input is active.
-pub(crate) fn in_world() -> bool {
+pub fn in_world() -> bool {
     let base = BASE.load(Ordering::Acquire);
     base != 0 && in_play(base)
 }
@@ -965,5 +965,176 @@ mod tests {
             pools[VEH_COMP_TAGS * 2 + 1] = VEH_TAGS_BITSET_OFF + 4;
             assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
         }
+    }
+}
+
+// ---- csr: smooth keyboard steering (`smooth_steering`, `LARP_SMOOTH_STEERING`, off) --------------------------------------------------
+//
+// A first-order exponential ramp on the left stick's x while the keys drive: a smooth attack (tau = the ramp), a faster return to the
+// middle on release, a quick zero crossing on counter-steer, and the title's stick dead zone lifted so a tap already turns the wheels.
+// Lineage: larp (`gameinput/mouse.rs` `step_smooth_steering`, larp-amd picks155x), GPL-3.0-or-later, with its tests.
+
+const DEFAULT_STEERING_RAMP_MS: f32 = 120.0;
+const MIN_STEERING_RAMP_MS: f32 = 30.0;
+const MAX_STEERING_RAMP_MS: f32 = 500.0;
+const STEER_RELEASE_SCALE: f32 = 0.55;
+const STEER_REST: f32 = 0.01;
+const STEER_GAP_RESET_US: u64 = 250_000;
+const STEER_FIRST_TICK_S: f32 = 1.0 / 60.0;
+/// The title's stick dead zone, lifted (as the puzzle drag does in larp).
+const STEER_DEAD_ZONE: f32 = 0.24;
+
+/// `smooth_steering`'s value: an off word or 0 none; an on word 120 ms; a number of ms within 30 to 500.
+pub(crate) fn steering_ramp_ms(raw: &str) -> Option<f32> {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "" | "0" | "off" | "false" | "no" => None,
+        "1" | "on" | "true" | "yes" => Some(DEFAULT_STEERING_RAMP_MS),
+        _ => s.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.clamp(MIN_STEERING_RAMP_MS, MAX_STEERING_RAMP_MS)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SteerState {
+    raw: f32,
+    last_us: u64,
+}
+
+pub(crate) static STEER: std::sync::Mutex<SteerState> = std::sync::Mutex::new(SteerState { raw: 0.0, last_us: 0 });
+
+/// One step of the ramp toward `target` (-1 to 1) at `now_us`.
+pub(crate) fn step_smooth_steering(state: &mut SteerState, target: f32, now_us: u64, ramp_ms: f32) -> f32 {
+    let target = target.clamp(-1.0, 1.0);
+    let dt_s = if state.last_us == 0 || now_us.saturating_sub(state.last_us) > STEER_GAP_RESET_US {
+        state.raw = 0.0;
+        if target == 0.0 { 0.0 } else { STEER_FIRST_TICK_S }
+    } else {
+        (now_us.saturating_sub(state.last_us) as f32) * 1e-6
+    };
+    state.last_us = now_us;
+    if dt_s > 0.0 {
+        let base_tau_s = ramp_ms.clamp(MIN_STEERING_RAMP_MS, MAX_STEERING_RAMP_MS) * 1e-3;
+        let tau_s = if target == 0.0 { base_tau_s * STEER_RELEASE_SCALE } else { base_tau_s };
+        let alpha = 1.0 - (-dt_s / tau_s).exp();
+        state.raw = (state.raw + (target - state.raw) * alpha).clamp(-1.0, 1.0);
+        if target == 0.0 && state.raw.abs() < STEER_REST {
+            state.raw = 0.0;
+        }
+    }
+    let mag = state.raw.abs();
+    if mag < STEER_REST { 0.0 } else { state.raw.signum() * (STEER_DEAD_ZONE + (1.0 - STEER_DEAD_ZONE) * mag.min(1.0)) }
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::*;
+
+    #[test]
+    fn smooth_steering_ramps_progressively_and_reaches_full_lock() {
+        let mut s = SteerState::default();
+        let first = step_smooth_steering(&mut s, 1.0, 1_000_000, 120.0);
+        assert!(first > STEER_DEAD_ZONE && first < 0.45, "first tick should be gentle: {first}");
+        let (mut prev, mut t) = (first, 1_000_000);
+        for _ in 0..35 {
+            t += 16_000;
+            let cur = step_smooth_steering(&mut s, 1.0, t, 120.0);
+            assert!(cur >= prev && cur <= 1.0);
+            prev = cur;
+        }
+        assert!(prev > 0.98, "holding the key reaches near full lock: {prev}");
+    }
+
+    #[test]
+    fn smooth_steering_releases_faster_than_attack_and_snaps_to_zero() {
+        let mut attack = SteerState::default();
+        let _ = step_smooth_steering(&mut attack, 1.0, 1_000_000, 120.0);
+        let _ = step_smooth_steering(&mut attack, 1.0, 1_066_000, 120.0);
+        let attack_delta = attack.raw;
+        let mut release = SteerState { raw: 1.0, last_us: 1_000_000 };
+        let _ = step_smooth_steering(&mut release, 0.0, 1_066_000, 120.0);
+        assert!(1.0 - release.raw > attack_delta);
+        let (mut t, mut out) = (1_066_000, 1.0);
+        for _ in 0..30 {
+            t += 16_000;
+            out = step_smooth_steering(&mut release, 0.0, t, 120.0);
+        }
+        assert_eq!((out, release.raw), (0.0, 0.0));
+    }
+
+    #[test]
+    fn smooth_steering_counter_steer_crosses_zero_quickly_and_resets_after_a_gap() {
+        let mut s = SteerState { raw: 0.85, last_us: 1_000_000 };
+        let (mut t, mut out) = (1_000_000, 1.0);
+        for _ in 0..5 {
+            t += 16_000;
+            out = step_smooth_steering(&mut s, -1.0, t, 120.0);
+        }
+        assert!(out < 0.0, "counter-steer crosses zero within 80 ms: {out}");
+        let mut s = SteerState { raw: 0.9, last_us: 1_000_000 };
+        assert_eq!(step_smooth_steering(&mut s, 0.0, 1_500_000, 120.0), 0.0);
+        assert_eq!(s.raw, 0.0);
+    }
+
+    #[test]
+    fn the_ramp_is_off_by_default_and_within_bounds() {
+        assert_eq!(steering_ramp_ms("0"), None);
+        assert_eq!(steering_ramp_ms(" off "), None);
+        assert_eq!(steering_ramp_ms("1"), Some(120.0));
+        assert_eq!(steering_ramp_ms("10"), Some(30.0));
+        assert_eq!(steering_ramp_ms("900"), Some(500.0));
+        assert_eq!(steering_ramp_ms("200"), Some(200.0));
+        assert_eq!(steering_ramp_ms("x"), None);
+    }
+}
+
+// ---- csr: keyboard gas ramp (`gas_ramp`, `LARP_GAS_RAMP`, off) -----------------------------------------------------------------------
+//
+// The gas key eases the throttle trigger up over the rise time and lets it down over 250 ms, so a tap gives light gas. A mouse button
+// bound to gas stays instant. Lineage: vodka v0.9.2 (`gameinput/mnk.rs` `GasRamp`, #45/#50 by ash), GPL-3.0-or-later, with its tests.
+
+/// How long the trigger takes back to nothing when the key is let go.
+const GAS_FALL_MS: u32 = 250;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct GasRamp {
+    level: f32,
+    last: Option<std::time::Instant>,
+}
+
+pub(crate) static GAS: std::sync::Mutex<GasRamp> = std::sync::Mutex::new(GasRamp { level: 0.0, last: None });
+
+impl GasRamp {
+    /// The trigger for a gas key held (`target` 1) or not (0) at `now`, rising over `rise_ms`.
+    pub(crate) fn step(&mut self, now: std::time::Instant, target: f32, rise_ms: u32) -> f32 {
+        let dt = self.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.1));
+        let target = target.clamp(0.0, 1.0);
+        if target > self.level {
+            self.level = (self.level + dt * 1000.0 / rise_ms.max(1) as f32).min(target);
+        } else {
+            self.level = (self.level - dt * 1000.0 / GAS_FALL_MS as f32).max(target);
+        }
+        self.level
+    }
+}
+
+#[cfg(test)]
+mod gas_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_gas_rises_over_its_time_a_tap_stays_light_and_it_falls_quicker() {
+        let (mut g, at) = (GasRamp::default(), Instant::now());
+        assert_eq!(g.step(at, 1.0, 500), 0.0, "the first frame only starts the clock");
+        let mut level = 0.0;
+        for n in 1..=5 {
+            level = g.step(at + Duration::from_millis(50 * n), 1.0, 500);
+        }
+        assert!((level - 0.5).abs() < 1e-3, "{level}");
+        let down = g.step(at + Duration::from_millis(300), 0.0, 500);
+        assert!((down - 0.3).abs() < 1e-3, "{down}");
+        // A hitch counts as at most 0.1 s.
+        let after = g.step(at + Duration::from_secs(5), 1.0, 500);
+        assert!((after - 0.5).abs() < 1e-3, "{after}");
     }
 }

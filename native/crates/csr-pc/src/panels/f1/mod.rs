@@ -19,6 +19,7 @@ mod menu;
 mod neural;
 pub(crate) mod overlay;
 mod picture;
+mod presets;
 mod share;
 mod tools;
 

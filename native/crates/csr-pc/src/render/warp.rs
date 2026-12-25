@@ -24,6 +24,7 @@ use super::generate::{self, Inputs, Lie, View, turn};
 use super::passes::{self, Pass};
 
 mod foretell;
+mod own;
 
 pub(super) use foretell::ConsumedInput;
 use foretell::{CameraTuning, now_ns, orbit_view, pose};
@@ -143,14 +144,19 @@ fn library() -> Result<(), String> {
         .clone()
 }
 
-/// Whether this card has it: one that DLSS runs on.
+/// Whether this card has it: one that DLSS runs on, or any with our own program ([`own`]).
 pub(crate) fn offered() -> bool {
-    dlss::there()
+    dlss::there() || own::asked_when() != own::When::Never
+}
+
+/// The library turns the pictures (else our program, [`own`]).
+fn by_library() -> bool {
+    own::asked_when() != own::When::Always && dlss::there() && library().is_ok()
 }
 
 /// Whether frames are to be gathered for it.
 pub(super) fn wanted() -> bool {
-    ASKED.load(Relaxed) && !GAVE_UP.load(Relaxed) && offered() && library().is_ok()
+    ASKED.load(Relaxed) && !GAVE_UP.load(Relaxed) && (by_library() || own::asked_when() != own::When::Never)
 }
 
 // ---- How it stands -----------------------------------------------------------------------------------------------------------------------
@@ -188,7 +194,9 @@ pub(crate) fn status() -> String {
     if !offered() {
         return "It needs an RTX card and a driver with DLSS.".into();
     }
-    if let Err(why) = library() {
+    if own::asked_when() == own::When::Never
+        && let Err(why) = library()
+    {
         return format!("Off: {why}.");
     }
     if GAVE_UP.load(Relaxed) {
@@ -203,6 +211,9 @@ pub(crate) fn status() -> String {
         "Waits for a frame of the game's world.",
     ];
     let now = NOW.load(Relaxed);
+    if now == Now::Turns as u8 && !by_library() {
+        return format!("On (our own program): the last picture was turned by {:.2}°, for {:.1} ms.", f32::from_bits(DEGREES.load(Relaxed)), f32::from_bits(AGE.load(Relaxed)));
+    }
     if now == Now::Turns as u8 {
         return format!("On: the last picture was turned by {:.2}°, for {:.1} ms.", f32::from_bits(DEGREES.load(Relaxed)), f32::from_bits(AGE.load(Relaxed)));
     }
@@ -476,6 +487,8 @@ pub(super) struct Warp {
     shown: Option<(ID3D12Resource, [u32; 2], DXGI_FORMAT)>,
     /// With mirrored edges it failed; it goes on without.
     plain: bool,
+    /// Where the library is not.
+    own: own::Own,
     /// The size for which DLSS's generation refused a field.
     refused: Option<[u32; 2]>,
     frames: u32,
@@ -497,7 +510,9 @@ impl Warp {
             note(Now::NoFrame);
             return None;
         };
-        let to = foretold(&view, inputs.consumed, inputs.said.reset, false)?;
+        let library = by_library();
+        // (Our program turns about the eye alone.)
+        let to = foretold(&view, inputs.consumed, inputs.said.reset, !library)?;
         let shown = match self.shown.take().filter(|s| (s.1, s.2) == (picture.size, picture.format)) {
             Some(shown) => shown,
             None => match generate::texture(device, &generate::plain(picture.size, picture.format, D3D12_RESOURCE_FLAG_NONE)) {
@@ -511,6 +526,22 @@ impl Warp {
         let texture = shown.0.clone();
         keeps.push(Box::new(texture.clone()));
         self.shown = Some(shown);
+        if !library {
+            return match self.own.turned(device, list, picture, &view, &to, &texture, keeps) {
+                Ok(false) => None,
+                Ok(true) => {
+                    note(Now::Turns);
+                    if TURNED.fetch_add(1, Relaxed) == 0 {
+                        tracing::info!("Frame Warp: our own program turns the pictures now: the first by {:.2}°, {:?}", f32::from_bits(DEGREES.load(Relaxed)), picture.size);
+                    }
+                    Some(texture)
+                }
+                Err(why) => {
+                    give_up(&why);
+                    None
+                }
+            };
+        }
         self.turned(device, list, picture, &inputs, &view, &to, &texture, keeps).then_some(texture)
     }
 
@@ -530,7 +561,7 @@ impl Warp {
             return None;
         }
         let t = tuning();
-        if !t.generated {
+        if !t.generated || !by_library() {
             note(Now::Aside);
             return None;
         }

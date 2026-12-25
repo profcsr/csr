@@ -40,6 +40,40 @@ mod reflections {
     pub(super) const GETS: [f32; 4] = [0.75, 1.0, 0.75, 0.75];
 }
 
+/// At which qualities reflections are traced on half the grid: in each quality's row of the same table, three switches of four bytes, one a kind
+/// of surface. Every quality has them on but the finest. The row `full_reflections` turns them off at the three below it: the finest's one choice,
+/// none of its other costs; no code and no program changed. (Found by Beer, by way of larp-more-better and a vodka contributor, VODKA #5090;
+/// vodka 0.9.0 `gi_ultra.rs` `full_reflections`, GPL-3.0-or-later.)
+mod grids {
+    pub(super) const HALF_GRID: usize = 0x20;
+    pub(super) const HALF: [u8; 12] = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+    pub(super) const FULL: [u8; 12] = [0; 12];
+}
+
+/// The places to write [`grids::FULL`] over [`grids::HALF`] in `table` (the four qualities' rows): the three below the finest. None if a row is not
+/// as shipped.
+fn half_grids(table: &[u8]) -> Option<[usize; 3]> {
+    use grids::*;
+    let at = |row: usize| row * 0x100 + HALF_GRID;
+    let is = |row: usize, grid: [u8; 12]| table.get(at(row)..at(row) + grid.len()) == Some(&grid[..]);
+    ((0..3).all(|row| is(row, HALF)) && is(3, FULL)).then_some([at(0), at(1), at(2)])
+}
+
+/// # Safety
+/// See [`super::install`].
+unsafe fn full_reflections(base: usize) -> Result<(), String> {
+    let start = base + reflections::TABLE;
+    // SAFETY: the engine's own table of four rows, which nobody reads yet.
+    let table = unsafe { std::slice::from_raw_parts(start as *const u8, 4 * 0x100) };
+    let places = half_grids(table).ok_or("the engine: the reflections' grids are not as known")?;
+    for at in places {
+        // SAFETY: by contract; each row is whole by itself.
+        unsafe { super::change(base, reflections::TABLE + at, &grids::HALF, &grids::FULL, "the reflections' grid") }?;
+    }
+    tracing::info!("the engine: reflections on the full grid at every quality (full_reflections)");
+    Ok(())
+}
+
 fn bytes(numbers: [f32; 4]) -> [u8; 16] {
     let mut bytes = [0; 16];
     bytes.chunks_exact_mut(4).zip(numbers).for_each(|(to, n)| to.copy_from_slice(&n.to_le_bytes()));
@@ -94,6 +128,12 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
         reflections(base)?;
         super::change(base, probes::LIMIT_READ, &probes::HAS, &probes::GETS, "how far apart the light's probes are")?;
     }
+    if crate::settings::wanted(csr_game::settings::Target::Ours(csr_game::settings::Ours::FullReflections)) == Some(1.0) {
+        // SAFETY: by contract. (Asked for and not there: said, and the rest goes on.)
+        if let Err(why) = unsafe { full_reflections(base) } {
+            tracing::warn!("{why}; full_reflections does nothing");
+        }
+    }
     if !crate::settings::screen_effect_kept(ScreenEffect::AimVignette) {
         // The dark edges when the player aims or moves fast: both jumps around them are always taken. (Found by TrustNo1 and ZiZc3, GPL-3.0; see NOTICE.md.)
         let edges = super::known(hooks.aim_vignette.as_ref(), "the dark edges")?;
@@ -113,6 +153,23 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_detail_changes_only_the_half_grids_below_the_finest() {
+        let mut table = vec![0u8; 0x400];
+        assert_eq!(half_grids(&table), None, "not as shipped");
+        for row in 0..4 {
+            let at = row * 0x100 + grids::HALF_GRID;
+            table[at..at + 12].copy_from_slice(if row < 3 { &grids::HALF } else { &grids::FULL });
+        }
+        assert_eq!(half_grids(&table), Some([0x20, 0x120, 0x220]));
+        assert_eq!(half_grids(&table[..0x300]), None);
+        for row in 0..3 {
+            let mut other = table.clone();
+            other[row * 0x100 + grids::HALF_GRID + 4] ^= 1;
+            assert_eq!(half_grids(&other), None, "level {row}");
+        }
+    }
 
     #[test]
     fn textures_are_as_fine_as_the_engine_asks_less_what_the_player_leaves_out() {

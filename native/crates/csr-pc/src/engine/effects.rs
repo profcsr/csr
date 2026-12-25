@@ -31,6 +31,7 @@ pub fn keep(effect: ScreenEffect, kept: bool) {
         ScreenEffect::Overlay => OVERLAY,
         ScreenEffect::LensFlare => FLARES,
         ScreenEffect::AimVignette => return,
+        ScreenEffect::FilmGrain => return super::grain::keep(kept),
     };
     WITHOUT[effect].store(!kept, Relaxed);
 }

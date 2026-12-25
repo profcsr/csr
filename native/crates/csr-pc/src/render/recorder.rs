@@ -273,6 +273,8 @@ counts! {
     past_the_limit,
     /// Indirect calls whose record a pass of ours copied ([`indirect::Guard`]).
     guarded,
+    /// Dispatches of the water reflections' resolve run from the full-size record ([`water_record`]).
+    water_records,
 }
 
 /// What a run of views copied into the ring is found again by ([`Recorder::run`]): the slots it was copied from, and the turn of each persistent
@@ -872,6 +874,8 @@ mod structures;
 #[path = "estimate.rs"]
 pub(crate) mod estimate;
 use estimate::{Estimate, Role};
+#[path = "water_record.rs"]
+mod water_record;
 
 impl Recorder {
     /// `compute_queue`: the context records for a compute queue.
@@ -1312,7 +1316,12 @@ impl Recorder {
                     }
                     list.DispatchMesh(count, 1, 1)
                 }
-                Work::Indirect { kind, address } => drawn = self.indirect(&list, kind, address, guarded),
+                Work::Indirect { kind, address } => {
+                    if self.program.as_ref().is_some_and(|(_, p)| p.waits) {
+                        super::far_windows::barrier(&list);
+                    }
+                    drawn = self.indirect(&list, kind, address, guarded)
+                }
             }
             slow::is_over(began, || format!("to draw with {} ({work:?})", made.past()));
             if let Some(n) = counted {
@@ -1335,7 +1344,7 @@ impl Recorder {
             }
             self.worked = true;
             self.tally.draws += 1;
-            if rr::on() {
+            if rr::on() || super::rayregen::on() {
                 self.tell_of_rays(Pipe::Graphics);
             }
             if role == Some(Role::MirrorColours) {
@@ -1426,6 +1435,8 @@ impl Recorder {
             if before {
                 self.tracker.memory();
             }
+            // (The water reflections' resolve at full size: from the record the title fills, [`water_record`].)
+            let indirect = indirect.map(|address| self.water_record(pipe, made, address));
             // (Before the arguments: the pass has a pipeline of its own.)
             let split = match indirect {
                 Some(address) => self.split_record(&list, made, address),
@@ -1474,11 +1485,15 @@ impl Recorder {
             }
             self.worked = true;
             self.tally.dispatches += 1;
-            if rr::on() {
+            if rr::on() || super::rayregen::on() {
                 self.tell_of_rays(pipe);
             }
             if let Some(role) = role {
                 self.follow(&list, pipe, &made.plan, role);
+            }
+            if rr::on() && super::rr_water::asked() {
+                // (Last: it ends the list.)
+                self.keep_water(pipe);
             }
         }
     }
@@ -1965,7 +1980,7 @@ impl Recorder {
                 list.OMSetRenderTargets(colours, (colours != 0).then_some(handles.as_ptr()), false, depth.as_ref().map(std::ptr::from_ref));
             }
             self.targets_of = Some((views, colours));
-            if rr::on() {
+            if rr::on() || super::rayregen::on() {
                 rr::targets(&formats[..colours as usize], &self.bound, r.space.frames());
             }
         }

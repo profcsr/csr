@@ -483,14 +483,16 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         // if multiple keys are held at once, while still allowing standalone
         // Shift / Ctrl / Alt bindings.
         let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
+        // (The classic panel's key, F10 unless LARP_MENU_KEYS moves it.)
+        let classic = crate::panels::keys::keys().classic;
         let key_vk = mouse::take_rebind_mouse_vk()
             .or_else(|| {
                 raw_vks
                     .iter()
                     .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
+                    .find(|&vk| vk != classic && !is_modifier(vk))
             })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != classic));
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);

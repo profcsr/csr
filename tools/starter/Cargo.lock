@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "csr-archive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-shader",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "csr-pack"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-archive",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "csr-shader"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-tracy",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "csr-starter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-pack",
@@ -94,11 +94,11 @@ dependencies = [
 
 [[package]]
 name = "csr-tracy"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "csr-translator"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-tracy",

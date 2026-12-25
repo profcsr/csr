@@ -81,6 +81,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt/lanes.rs"),
         include_str!("emit/bitcode/opt/lmb_guards.rs"),
         include_str!("emit/bitcode/opt/packed.rs"),
+        include_str!("emit/bitcode/opt/road.rs"),
         include_str!("emit/bitcode/opt/widen.rs"),
         include_str!("emit/bitcode/uniform.rs"),
         include_str!("emit/by_hash.rs"),
@@ -221,6 +222,8 @@ pub const SWITCHES: &[&str] = &[
     // pass of bounced light (`emit::gi_fill`; off by default, the F10 row's value keyed per
     // program).
     "LARP_GI_DISOCCLUSION_FIX",
+    // vodka 0.9.0's gradients for the road material's normal reads (`emit::bitcode::opt::road`; off by default, keyed per program).
+    "LARP_ROAD_NORMAL_GRADIENTS",
     // Build 121: larpcity #6596's value placement in compute programs (`emit::opt_extra`,
     // `value_place`; on unless `=0`).
     "LARP_SHADER_VALUE_PLACE",
@@ -249,6 +252,9 @@ pub const SWITCHES: &[&str] = &[
     // Batch D (launcher option, off by default): one-wave compute groups as host groups of two
     // (`bitcode::opt::widen`, tequila 960efe5db8).
     "LARP_WIDEN_32_GROUPS",
+    // The water resolve's fallback taps check the ray ID's invalid bit (`emit::by_hash`
+    // `LARP_WATER_UNWRITTEN`, vodka 0.7.1; a picture option, off unless `1`).
+    "LARP_WATER_UNWRITTEN",
     // Build 126 batch (on unless `=0` since build 132): a gather at a named level honours its
     // static sampler's bias, levels and border, the view's last level and a 2D array's slice
     // (`emit::gather4_sampler`, forge b824b0d278, Legend eab812d).
@@ -267,6 +273,33 @@ pub const SWITCHES: &[&str] = &[
     // 130: `all_fast`, the console's operand to the host's own turns instruction on AMD RDNA 2
     // (keyed by host in `emit::jaxe92_key`).
     "LARP_EXACT_TRIG",
+    // The picture options that rewrite title programs by hash (`emit::by_hash`; each off unless `1`): the tiled shadow
+    // classifiers' tile lists kept whole, the local-light shadow denoiser's sum divided by 9, the haze history held
+    // tighter. In the pack's key, so that a pack made without one is remade with it (launcher picture options).
+    "LARP_SHADOW_CLASSIFY_FIX",
+    "LARP_RT_SHADOW_DENOISE_FIX",
+    "LARP_HAZE_TIGHT_HISTORY",
+    // The reflections' temporal resolves and spatial filters, and the water's second resolve, made
+    // right for reflections traced at full resolution (`emit::by_hash`, `REFLECTIONS` and
+    // `WATER_RESOLVE`, from larp-more-better v0.8.1 / VODKA #902 / #533 and tequila; on unless `=0`;
+    // the console's code at half resolution).
+    "LARP_REFLECTION_FULL_RES",
+    "LARP_WATER_FULL_RES",
+    // The local RT shadows' atlas in one layout for its nine programs (`emit::by_hash`,
+    // `SHADOW_ATLAS` and `SHADOW_ATLAS_LAYOUT`, from larp-more-better v0.8.1 and tequila after
+    // Vodka; off unless `=1`: a picture change above the console's setting).
+    "LARP_SHADOW_ATLAS_LAYOUT",
+    // Read by the translation too, so in the key when set (`tests/switches_keyed.rs`): the sun's tile
+    // byte packed as the console stores it and the lamps' cube arrays (`emit::by_hash`, on unless
+    // `=0`), the local wave body and lane pairs first on 32-lane hosts (`emit::by_hash`), the host's
+    // float rules and native halves (`emit::lower`), quads without live lanes (`emit`).
+    "LARP_SUN_TILE_PACK",
+    "LARP_CUBE_ARRAYS",
+    "LARP_LOCAL_WAVE_BODY",
+    "LARP_WAVE32_PAIRS_FIRST",
+    "LARP_HOST_FLOAT",
+    "LARP_HOST_NATIVE_F16",
+    "LARP_NO_LIVE_QUADS",
 ];
 
 /// `LARP_SHADER_NATIVE16=1` (from VIctory; off by default, keyed in the shader cache by

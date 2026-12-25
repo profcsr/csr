@@ -133,10 +133,15 @@ impl Lanes {
     }
 
     fn next(&mut self) -> Option<Underway> {
+        self.next_of_lane().map(|(_, next)| next)
+    }
+
+    /// [`Self::next`], and its lane (csr: `LARP_DSTORAGE_SHIELD`).
+    fn next_of_lane(&mut self) -> Option<(usize, Underway)> {
         let lane = (0..3).filter(|&lane| !self.waiting[lane].is_empty()).min_by_key(|&lane| self.paid[lane])?;
         let next = self.waiting[lane].pop_front()?;
         self.paid[lane] += next.cost() * Self::PRICE[lane];
-        Some(next)
+        Some((lane, next))
     }
 }
 
@@ -277,16 +282,18 @@ impl Reads {
         if n == 1 { self.more.notify_one() } else { self.more.notify_all() }
     }
 
-    /// What each thread does.
-    fn work(&self) {
+    /// What each thread does; `reader`: its number (csr: `LARP_DSTORAGE_SHIELD`).
+    fn work(&self, reader: usize) {
         let mut room = Room::default();
         loop {
             let hint; // csr: LARP_STREAM_READ_AHEAD (CARRY-MERGED.md)
+            let lane; // csr: LARP_DSTORAGE_SHIELD
             let next = {
                 let mut lanes = lock(&self.lanes);
                 loop {
-                    if let Some(next) = lanes.next() {
+                    if let Some((of, next)) = lanes.next_of_lane() {
                         hint = ahead(&next.read, &lanes); // csr
+                        lane = of;
                         break next;
                     }
                     lanes = self.more.wait(lanes).unwrap_or_else(|e| e.into_inner());
@@ -295,6 +302,7 @@ impl Reads {
             self.counts.waited.fetch_max(next.since.elapsed().as_micros() as u64, Relaxed);
             // SAFETY: the handle of a file of the game's, open for reading (csr).
             if let Some((file, at, stored)) = hint { unsafe { merged_system::reads::hint(file.handle(), at, u64::from(stored)) } }
+            let _raised = (super::shield::enabled() && super::shield::eligible(reader, lane)).then(super::shield::raise); // csr
             self.finish(next, &mut room);
         }
     }
@@ -520,9 +528,10 @@ pub(super) fn install(threads: usize, store: Option<Store>) -> Result<(), String
     for i in 0..threads.max(1) {
         std::thread::Builder::new()
             .name(format!("pc-reads-{i}"))
-            .spawn(|| {
+            .spawn(move || {
                 merged_cpu::cores::bind_background(true); // csr: LARP_BG_ECORES (CARRY-MERGED.md)
-                reads().work()
+                super::shield::memory_priority(); // csr: LARP_DSTORAGE_MEMPRIO
+                reads().work(i)
             })
             .map_err(|e| format!("a thread that reads files: {e}"))?;
     }

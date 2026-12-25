@@ -384,17 +384,20 @@ pub(crate) fn recover(record: &EXCEPTION_RECORD, ctx: &mut CONTEXT) -> bool {
     true
 }
 
-/// Places this guard and the entity test's ([`crate::entity_guard`]) in the title mapped at `base`, before any of it runs, and says
-/// whether each is on.
+/// Places this guard, the entity test's ([`crate::entity_guard`]) and the frame batch take's ([`crate::frame_batch_take`]) in the title mapped
+/// at `base`, before any of it runs, and says whether each is on.
 pub fn guard_faults(base: usize) {
     let calls = end_faulting_script_calls(base);
     let entities = crate::entity_guard::pass_unknown_models(base);
+    let batches = crate::frame_batch_take::wait_for_contexts(base);
     let said = |on: bool, off: &'static str| if on { "on" } else { off };
     tracing::info!(
         "a script's fault through an object that is gone (title+0x3de5030, +0x3de5f4f): its call ends as a return of 0: {}; an entity of \
-         an unknown model in the entity test (title+0x4aad563): no match: {}",
+         an unknown model in the entity test (title+0x4aad563): no match: {}; a frame batch take on an empty pool (title+0x8f67e7): waits \
+         for a context: {}",
         said(calls, "no (LARP_SCRIPT_CALL_END=0, or the code differs)"),
-        said(entities, "no (LARP_ENTITY_GUARD=0, or the code differs)")
+        said(entities, "no (LARP_ENTITY_GUARD=0, or the code differs)"),
+        said(batches, "no (LARP_FRAME_BATCH_GUARD=0, or the code differs)")
     );
 }
 
@@ -402,10 +405,12 @@ pub fn guard_faults(base: usize) {
 pub fn log_counts() {
     let [read, write] = [0, 1].map(|i| ENDED[i].load(Relaxed));
     let entities = crate::entity_guard::count();
-    if read + write + entities > 0 {
+    let (waited, broke) = crate::frame_batch_take::counts();
+    if read + write + entities + waited + broke > 0 {
         tracing::warn!(
             "script and entity guards this run: {read} calls ended at title+0x3de5030, {write} at +0x3de5f4f; {entities} entities of an \
-             unknown model passed (LARP_SCRIPT_CALL_END, LARP_ENTITY_GUARD)"
+             unknown model passed; {waited} frame batch takes got a context back, {broke} did not (LARP_SCRIPT_CALL_END, LARP_ENTITY_GUARD, \
+             LARP_FRAME_BATCH_GUARD)"
         );
     }
 }

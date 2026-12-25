@@ -537,7 +537,7 @@ const MENU_SETTINGS: &[Setting] = &[
         key: "frame_warp",
         page: Page::Picture,
         label: "NVIDIA Frame Warp",
-        about: "Just before each frame is shown, it is turned a little to where the mouse or the stick will aim by then, so a turn shows a frame sooner. Needs an RTX card, DLSS available and NVIDIA's nvngx_latewarp.dll (your own copy, in dlss\\ beside csr.exe or the DLSS model folder). With DLSS frame generation (Hustler's own or Streamline's) the title's frame is turned and the frames between are made to match; not with FSR, MVFG or DittoSR frame generation. The edges a turn brings in show a mirror of the picture's edge.",
+        about: "Just before each frame is shown, it is turned a little to where the mouse or the stick will aim by then, so a turn shows a frame sooner. Needs an RTX card, DLSS available and NVIDIA's nvngx_latewarp.dll (your own copy, in dlss\\ beside csr.exe or the DLSS model folder). With DLSS frame generation (Hustler's own or Streamline's) the title's frame is turned and the frames between are made to match; not with FSR, MVFG or DittoSR frame generation. The edges a turn brings in show a mirror of the picture's edge. On other cards (AMD too) or without that file, a program of our own turns the picture instead: about the camera's eye, and not with frame generation (LARP_FRAME_WARP_OWN).",
         target: Target::FrameWarp,
         choices: SWITCH,
         when: When::Now,

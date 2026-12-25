@@ -334,6 +334,9 @@ impl Said<'_> {
 /// A frame generation context of the library's.
 pub(super) struct Context {
     handle: *mut c_void,
+    /// The library that made it: AMD's, or DittoSR's ([`super::fsr::ditto`], `frame_generator = ditto`).
+    library: &'static fsr::Library,
+    pub(super) ditto: bool,
     /// The number of the next frame given to it.
     next: AtomicU64,
     /// What it was made for: the size it generates at, the format, the largest render size, the creation marks.
@@ -350,20 +353,20 @@ unsafe impl Sync for Context {}
 impl Drop for Context {
     /// (Only when no list that names it is still to run, and, on AMD's swap chain, after it is detached: [`Proxy::off`].)
     fn drop(&mut self) {
-        if let Some(fsr) = fsr::library() {
-            // SAFETY: made by the library for us; nobody uses it any more.
-            let said = unsafe { (fsr.destroy)(&mut self.handle, std::ptr::null()) };
-            if said != OK {
-                tracing::warn!("FSR frame generation: the context could not be destroyed ({said})");
-            }
+        // SAFETY: made by the library for us; nobody uses it any more.
+        let said = unsafe { (self.library.destroy)(&mut self.handle, std::ptr::null()) };
+        if said != OK {
+            tracing::warn!("FSR frame generation: the context could not be destroyed ({said})");
         }
     }
 }
 
 impl Context {
-    /// A context for pictures of `size` and `format`, from frames of `render` at the most, with creation marks `flags` ([`flags`]).
-    pub(super) fn make(device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
-        let fsr = fsr::library().ok_or("AMD's library is not there")?;
+    /// A context for pictures of `size` and `format`, from frames of `render` at the most, with creation marks `flags` ([`flags`]); `ditto`: by
+    /// DittoSR's library (FidelityFX's frame generation in its `amd_fidelityfx_dx12.dll`, which generates where its `dittosr.ini` has
+    /// `frame_gen=1`), on our pacer only and of no version asked for, as larp's DittoSR generator (larp 155x `dlssfg.rs` `Generator::Ditto`).
+    pub(super) fn make(device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32, ditto: bool) -> Result<Context, String> {
+        let fsr = if ditto { fsr::ditto().ok_or("DittoSR's library is not there")? } else { fsr::library().ok_or("AMD's library is not there")? };
         let create = |pin: Option<u64>| {
             let mut backend = Backend { header: alone(fsr::BACKEND), device: device.as_raw() };
             let mut over = OverrideVersion { header: Header { kind: OVERRIDE_VERSION, next: &mut backend.header }, id: pin.unwrap_or(0) };
@@ -375,7 +378,7 @@ impl Context {
             let said = unsafe { (fsr.create)(&mut handle, &mut desc.header, std::ptr::null()) };
             (said, handle)
         };
-        let pin = pinned();
+        let pin = if ditto { None } else { pinned() };
         let (mut said, mut handle) = create(pin.as_ref().map(|(id, _)| *id));
         if pin.is_some() && (said != OK || handle.is_null()) {
             tracing::warn!("FSR frame generation: the version LARP_FSR_FG_VERSION asks for is refused ({said}); the newest instead");
@@ -389,8 +392,9 @@ impl Context {
         let mut query = MemoryQuery { header: alone(MEMORY), usage: &mut usage };
         // SAFETY: a context the library made, and a place for the answer.
         let memory = if unsafe { (fsr.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        tracing::info!("FSR frame generation: {provider} made for {size:?} of format {} from {render:?}, marks {flags:#x}, {} MB", format.0, memory >> 20);
-        Ok(Context { handle, next: AtomicU64::new(0), of: (size, format, render, flags), provider, last: Mutex::new(None) })
+        let by = if ditto { "DittoSR's" } else { "AMD's" };
+        tracing::info!("FSR frame generation: {provider} ({by}) made for {size:?} of format {} from {render:?}, marks {flags:#x}, {} MB", format.0, memory >> 20);
+        Ok(Context { handle, library: fsr, ditto, next: AtomicU64::new(0), of: (size, format, render, flags), provider, last: Mutex::new(None) })
     }
 
     /// How long since the last frame given to it, in milliseconds (none before: a frame's time at 60 a second).
@@ -416,8 +420,8 @@ impl Context {
         reset: bool,
         hdr10: bool,
     ) -> Result<(), String> {
-        let fsr = fsr::library().ok_or("AMD's library is not there")?;
-        let configure = fsr.configure.ok_or("AMD's library does not configure")?;
+        let fsr = self.library;
+        let configure = fsr.configure.ok_or("the library does not configure")?;
         let frame = self.next.fetch_add(1, Relaxed);
         let (size, format, ..) = self.of;
         let rect = [0, 0, size[0] as i32, size[1] as i32];
@@ -818,7 +822,7 @@ pub(super) fn tag(list: &ID3D12GraphicsCommandList7, hudless: Option<&ID3D12Reso
         fresh = true;
         p.off();
         p.fg = None;
-        match Context::make(&p.device, p.size, p.format, s.render, marks) {
+        match Context::make(&p.device, p.size, p.format, s.render, marks, false) {
             Ok(fg) => p.fg = Some(fg),
             Err(why) => {
                 super::generate::give_up(format!("FSR: {why}"));

@@ -585,3 +585,19 @@ fn blocks_of_memory_are_used_again() {
     drop(other);
     assert_eq!(lock(&all.0).1, 8192 + 4096);
 }
+
+#[test]
+fn textures_nobody_shows_are_bound_only_when_asked() {
+    assert_eq!(KeptBound::of(None, Some("60")), None);
+    for off in ["", "0", "off", "No", "what"] {
+        assert_eq!(KeptBound::of(Some(off), None), None, "{off}");
+    }
+    let auto = KeptBound::of(Some(" auto "), None).unwrap();
+    assert_eq!(auto, KeptBound { bytes: None, age: Duration::from_secs(180) });
+    assert_eq!(auto.most(Some(12 << 30)), 1536 << 20);
+    assert_eq!(auto.most(None), UNTOLD);
+    let fixed = KeptBound::of(Some("512"), Some("0")).unwrap();
+    assert_eq!(fixed, KeptBound { bytes: Some(512 << 20), age: Duration::ZERO });
+    assert_eq!(fixed.most(Some(12 << 30)), 512 << 20);
+    assert_eq!(KeptBound::of(Some("on"), Some("x")).unwrap().age, Duration::from_secs(180));
+}

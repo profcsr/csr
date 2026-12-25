@@ -2267,6 +2267,22 @@ impl Mouse {
     }
 }
 
+/// csr: the positional stick's sensitivity at which `counts` mouse counts reach a full stick (one count goes 0.06 of a sensitivity).
+fn drag_sensitivity(counts: f32) -> f32 {
+    1.0 / (counts.max(1.0) * 0.06)
+}
+
+/// csr: whether the mouse flies now (`flight_mouse` on, the look's mouse captured in the world, the pilot's seat, no wheel or positional
+/// stick of its own). From larp (`gameinput/mouse.rs` `flight_mouse`, larp-amd picks155x, GPL-3.0-or-later).
+fn flight_mouse_on(on: bool, captured: bool, seat: Seat, radial_wheel: bool, positional: bool) -> bool {
+    on && captured && seat == Seat::AircraftPilot && !radial_wheel && !positional
+}
+
+/// csr: of two stick values, the one further from the middle.
+fn stronger(a: f32, b: f32) -> f32 {
+    if b.abs() > a.abs() { b } else { a }
+}
+
 fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     let len = x.hypot(y);
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
@@ -2703,8 +2719,10 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         context == StickContext::Radio,
     );
     let positional_stick = pos_mode != 0;
-    crate::mouselook::set_stick_routed(native_eligible && positional_stick);
-    let native = native_eligible && !positional_stick;
+    // csr: flight_mouse: in the pilot's seat the mouse flies (pitch and roll on the left stick) instead of turning the camera.
+    let flight_mouse = flight_mouse_on(crate::ways::on("flight_mouse"), native_eligible, actual_seat, radial_wheel, positional_stick);
+    crate::mouselook::set_stick_routed(native_eligible && (positional_stick || flight_mouse));
+    let native = native_eligible && !positional_stick && !flight_mouse;
     let elapsed = m.last.map_or(Duration::from_millis(8), |last| now.duration_since(last));
     if native {
         m.velocity = [0.0; 2];
@@ -2735,7 +2753,15 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         };
         // (The row says how far one count of the mouse goes, which 0.06 of a sensitivity is.)
         let of_wheels = crate::ways::wheel_sensitivity().filter(|_| pos_mode == 1).map(|per_count| per_count / 0.06);
-        m.update_positional_stick(delta, of_wheels.unwrap_or(b.sensitivity));
+        // csr: stick_drag_range: so many counts to a full stick in a puzzle drag.
+        let of_drags = crate::ways::stick_drag_range().filter(|_| drags_left || drags_right).map(drag_sensitivity);
+        m.update_positional_stick(delta, of_wheels.or(of_drags).unwrap_or(b.sensitivity));
+    } else if flight_mouse {
+        // (The look's counts, routed to the stick: as the mouse moves, the stick, back in the middle 40 ms after it stops.)
+        m.pos_stick = [0.0; 2];
+        m.pos_mode = 0;
+        m.update_look(crate::mouselook::take_stick_delta(), now, elapsed, b.sensitivity);
+        m.last = Some(now);
     } else if unlocked || (crate::mouselook::installed() && !crate::mouselook::captured()) {
         // A menu or F6 unlock: the cursor is the title's and the player's, not the look's.
         *m = Mouse { window: hwnd as usize, routing: std::mem::take(&mut m.routing), ..Default::default() };
@@ -2812,13 +2838,55 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         ui,
         ui_pad,
         sprint_buttons,
-        if drags_left { [0.0; 2] } else { m.stick },
+        if drags_left || flight_mouse { [0.0; 2] } else { m.stick },
         gameplay_controls,
     );
     if drags_left {
         [pad.left_x, pad.left_y] = m.stick;
+    } else if flight_mouse {
+        // csr: the keys' pitch and roll, or the mouse's where it goes further.
+        pad.left_x = stronger(pad.left_x, m.stick[0]);
+        pad.left_y = stronger(pad.left_y, m.stick[1]);
     }
     pad = took.over(pad);
+    // csr: gas_ramp: the gas key eases the throttle in; a mouse button on gas stays instant.
+    {
+        let mut gas = crate::vehicle::GAS.lock().unwrap_or_else(|e| e.into_inner());
+        match crate::ways::gas_rise_ms().filter(|_| route_driving) {
+            Some(rise) => {
+                let key = b.axes[5].iter().copied().any(|vk| !is_mouse_button(vk) && !matches!(vk, WHEEL_UP | WHEEL_DOWN) && held(vk));
+                let mouse = b.axes[5].iter().copied().any(|vk| is_mouse_button(vk) && held(vk));
+                let level = gas.step(now, f32::from(u8::from(key)), rise);
+                if !mouse {
+                    pad.right_trigger = if key { level } else { pad.right_trigger.max(level) };
+                }
+            }
+            None => *gas = crate::vehicle::GasRamp::default(),
+        }
+    }
+    // csr: smooth_steering: the keys' steering ramps in and out while they drive.
+    if let Some(ramp_ms) = crate::ways::smooth_steering() {
+        let mut steer = crate::vehicle::STEER.lock().unwrap_or_else(|e| e.into_inner());
+        if route_driving && !drags_left {
+            let now_us = ms.saturating_mul(1000);
+            pad.left_x = crate::vehicle::step_smooth_steering(&mut steer, pad.left_x, now_us, ramp_ms);
+        } else {
+            *steer = crate::vehicle::SteerState::default();
+        }
+    }
+    // csr: wheel_radial_panels: the wheel's notches step the weapon wheel's panels.
+    if radial_wheel {
+        pad.buttons |= crate::native_actions::panel_buttons();
+    }
+    // csr: ads_sensitivity: aiming a weapon on foot (the weapon read only when the multiplier is not 1).
+    crate::mouselook::set_armed_aiming(
+        crate::ways::ads_sensitivity() != 1.0
+            && ui == UiMode::None
+            && seat == Seat::None
+            && !radial_wheel
+            && pad.left_trigger > 0.5
+            && !crate::vehicle::unarmed(),
+    );
     if ui != UiMode::None || crate::mouselook::menu_or_paused().is_some() {
         slowed_in_menus(&mut pad, key_stick_menu());
     }
@@ -5184,6 +5252,19 @@ mod tests {
         // clamps radially to the unit circle, and slides smoothly around the perimeter.
         let mut ms = Mouse::default();
         ms.update_positional_stick([200, 0], 0.135);
+        // csr: flight_mouse only in the pilot's seat with the look's mouse, and the stronger of keys and mouse.
+        assert!(flight_mouse_on(true, true, Seat::AircraftPilot, false, false));
+        assert!(!flight_mouse_on(false, true, Seat::AircraftPilot, false, false));
+        assert!(!flight_mouse_on(true, true, Seat::Driver, false, false));
+        assert!(!flight_mouse_on(true, false, Seat::AircraftPilot, false, false));
+        assert!(!flight_mouse_on(true, true, Seat::AircraftPilot, true, false));
+        assert_eq!((stronger(0.5, -0.7), stronger(-1.0, 0.3)), (-0.7, -1.0));
+        // csr: stick_drag_range: 400 counts reach a full stick.
+        let mut drag = Mouse::default();
+        drag.update_positional_stick([200, 0], drag_sensitivity(400.0));
+        assert!((drag.stick[0] - 0.5).abs() < 1e-5, "half the range, half the stick");
+        drag.update_positional_stick([200, 0], drag_sensitivity(400.0));
+        assert!((drag.stick[0] - 1.0).abs() < 1e-5);
         assert!((ms.stick[0] - 1.0).abs() < 1e-5 && ms.stick[1].abs() < 1e-5);
         // Zero mouse movement must keep the exact held position (never snap back to 0).
         ms.update_positional_stick([0, 0], 0.135);

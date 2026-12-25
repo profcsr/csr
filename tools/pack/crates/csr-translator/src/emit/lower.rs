@@ -763,6 +763,9 @@ struct Lower<'a> {
     unguarded: bool,
     /// Index of the instruction being lowered in its IR block.
     cur_inst: usize,
+    /// By hash, `LARP_SHADOW_ATLAS_LAYOUT`: the local RT shadows' atlas stored and read as
+    /// `value << 2 | class` ([`Self::shadow_atlas_read`], [`Self::shadow_atlas_write`]).
+    shadow_atlas: bool,
     /// With `exchange` and [`with_made`]: the values made of scalars alone and the first-lane
     /// reads they serve ([`super::made`]).
     scalars: super::made::Made,
@@ -3996,7 +3999,8 @@ impl<'a> Lower<'a> {
         let mut lds_bounds: Option<(u32, HashSet<Value>)> = None;
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
-            s.lds_dwords = cs.lds_bytes() / 4;
+            // (by hash: more than the header's, for replaced code that keeps more there: `LDS_BYTES`)
+            s.lds_dwords = super::by_hash::lds_bytes(&x.native.code, &cs) / 4;
             // by hash: the LDS the program's own arrays take, short of what the console allocates
             let own_barriers = super::by_hash::current_lowering().own_barriers;
             if let Some(own) = own_barriers {
@@ -4356,6 +4360,7 @@ impl<'a> Lower<'a> {
             made_phis: Vec::new(),
             unguarded: false,
             cur_inst: 0,
+            shadow_atlas: super::by_hash::current_lowering().shadow_atlas,
             scalars,
             free: HashMap::new(),
             free_on: false,
@@ -14622,6 +14627,94 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// With [`Self::shadow_atlas`]: whether the instruction being lowered is one of a read of the
+    /// atlas, the pair `v_and_b32 value, 63, byte` and `v_bfe_u32 class, byte, 6, 2` on the same
+    /// byte, one after the other: `Some(true)` at the `v_and_b32`, `Some(false)` at the
+    /// `v_bfe_u32`. After larp-more-better v0.8.1 (`shadow_atlas_read_kind`, GPL-3.0-or-later).
+    fn shadow_atlas_read(&self, inst: &Inst) -> Option<bool> {
+        if !self.shadow_atlas {
+            return None;
+        }
+        let (b, i) = self.cur_site;
+        let insts = &self.x.p.blocks.get(b)?.insts;
+        if insts.get(i)?.machine.offset != inst.machine.offset {
+            return None;
+        }
+        let and63 = |inst: &Inst| -> Option<Value> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            if inst.name() != "v_and_b32" {
+                return None;
+            }
+            let (Some(&Operand::Const(k)), Some(&Operand::Vector { reg, .. })) = (v.src.first(), v.src.get(1)) else { return None };
+            (crate::resource::inline(k) == Some(63)).then(|| inst.read(Reg::V(reg))).flatten()
+        };
+        let bfe62 = |inst: &Inst| -> Option<Value> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            if inst.name() != "v_bfe_u32" {
+                return None;
+            }
+            let (Some(&Operand::Vector { reg, .. }), Some(&Operand::Const(o)), Some(&Operand::Const(w))) = (v.src.first(), v.src.get(1), v.src.get(2)) else {
+                return None;
+            };
+            (crate::resource::inline(o) == Some(6) && crate::resource::inline(w) == Some(2)).then(|| inst.read(Reg::V(reg))).flatten()
+        };
+        let cur = insts.get(i)?;
+        if let Some(byte) = and63(cur)
+            && insts.get(i + 1).and_then(bfe62) == Some(byte)
+        {
+            return Some(true);
+        }
+        if let Some(byte) = bfe62(cur)
+            && i.checked_sub(1).and_then(|p| insts.get(p)).and_then(and63) == Some(byte)
+        {
+            return Some(false);
+        }
+        None
+    }
+
+    /// With [`Self::shadow_atlas`]: whether the instruction being lowered is a store of the atlas,
+    /// `v_lshl_or_b32 byte, class, 6, value` whose value is `v_cvt_u32_f32` of
+    /// `v_fma_f32 63.0, visibility, 0.5`, so that no other `x << 6 | y` of the programs changes.
+    /// After larp-more-better v0.8.1 (`shadow_atlas_write_match`, GPL-3.0-or-later).
+    fn shadow_atlas_write(&self, inst: &Inst) -> bool {
+        if !self.shadow_atlas {
+            return false;
+        }
+        let (b, i) = self.cur_site;
+        let Some(cur) = self.x.p.blocks.get(b).and_then(|blk| blk.insts.get(i)) else { return false };
+        if cur.machine.offset != inst.machine.offset {
+            return false;
+        }
+        let Fields::Valu(vv) = &cur.fields else { return false };
+        if cur.name() != "v_lshl_or_b32" || !matches!(vv.src.get(1), Some(&Operand::Const(sh)) if crate::resource::inline(sh) == Some(6)) {
+            return false;
+        }
+        let def_of = |v: Value| -> Option<&Inst> {
+            let &db = self.def_block.get(&v)?;
+            self.x.p.blocks.get(db)?.insts.iter().find(|inst| inst.writes.iter().any(|w| w.1 == v))
+        };
+        let source = |inst: &Inst, k: usize| -> Option<Value> {
+            let Fields::Valu(v) = &inst.fields else { return None };
+            let &Operand::Vector { reg, .. } = v.src.get(k)? else { return None };
+            inst.read(Reg::V(reg))
+        };
+        let Some(cvt) = source(cur, 2).and_then(def_of) else { return false };
+        if cvt.name() != "v_cvt_u32_f32" {
+            return false;
+        }
+        let Some(fma) = source(cvt, 0).and_then(def_of) else { return false };
+        let Fields::Valu(fv) = &fma.fields else { return false };
+        if fma.name() != "v_fma_f32" {
+            return false;
+        }
+        let is_63 = |op: Option<&Operand>| matches!(op, Some(&Operand::Literal(bits)) if bits == 63.0f32.to_bits());
+        let is_half = |op: Option<&Operand>| {
+            matches!(op, Some(&Operand::Const(c)) if crate::resource::inline(c) == Some(0.5f32.to_bits()))
+                || matches!(op, Some(&Operand::Literal(bits)) if bits == 0.5f32.to_bits())
+        };
+        (is_63(fv.src.first()) || is_63(fv.src.get(1))) && is_half(fv.src.get(2))
+    }
+
     fn integer(&mut self, inst: &Inst, name: &'static str) -> Result<V, Why> {
         let c = self.cur;
         let s = |l: &mut Self, k| l.src(inst, k);
@@ -14634,6 +14727,12 @@ impl<'a> Lower<'a> {
             "v_and_b32" | "v_or_b32" | "v_xor_b32" | "v_add_nc_u32" | "v_sub_nc_u32"
             | "v_subrev_nc_u32" | "v_mul_lo_u32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
+                if name == "v_and_b32" && self.shadow_atlas_read(inst) == Some(true) {
+                    // the atlas's value: `(byte >> 2) & 63` (`byte & 63` in the title's layout)
+                    let (k2, k63) = (k(self, 2), k(self, 63));
+                    let shifted = self.s.m.bin(c, Bin::LShr, b, k2);
+                    return Ok(self.s.m.bin(c, Bin::And, shifted, k63));
+                }
                 let (op, a, b) = match name {
                     "v_and_b32" => (Bin::And, a, b),
                     "v_or_b32" => (Bin::Or, a, b),
@@ -14671,6 +14770,13 @@ impl<'a> Lower<'a> {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 match name {
                     "v_lshl_add_u32" | "v_lshl_or_b32" => {
+                        if name == "v_lshl_or_b32" && self.shadow_atlas_write(inst) {
+                            // the atlas's byte: `value << 2 | class & 3` (`class << 6 | value`)
+                            let (k2, k3) = (k(self, 2), k(self, 3));
+                            let class = self.s.m.bin(c, Bin::And, a, k3);
+                            let value = self.s.m.bin(c, Bin::Shl, d, k2);
+                            return Ok(self.s.m.bin(c, Bin::Or, value, class));
+                        }
                         let b = m31(self, b);
                         let t = self.s.m.bin(c, Bin::Shl, a, b);
                         let op = if name == "v_lshl_add_u32" {
@@ -14716,6 +14822,11 @@ impl<'a> Lower<'a> {
             }
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
+                if name == "v_bfe_u32" && self.shadow_atlas_read(inst) == Some(false) {
+                    // the atlas's class: `byte & 3` (`(byte >> 6) & 3` in the title's layout)
+                    let k3 = k(self, 3);
+                    return Ok(self.s.m.bin(c, Bin::And, a, k3));
+                }
                 let w = m31(self, w);
                 self.bfe(a, off, w, name == "v_bfe_i32")
             }
@@ -15764,7 +15875,15 @@ impl<'a> Lower<'a> {
         if uav && op != 66 {
             return Err("sampling a UAV");
         }
-        let int_load = !sample && !*d16 && self.image_load_read_as_int(inst);
+        // (`LARP_WATER_UNWRITTEN`: the water resolve's guided taps read the ray ID view as
+        // integers, as the fallback taps' check below does: one declaration of that view.)
+        let int_load = !sample
+            && !*d16
+            && (self.image_load_read_as_int(inst)
+                || (kind == 2
+                    && !uav
+                    && *dmask == 1
+                    && super::by_hash::water_ray_load(super::by_hash::current_hash(), self.table_place(src))));
         let load_props = if int_load {
             (kind | if uav { 0x1000 } else { 0 }, 0x405)
         } else {
@@ -15775,6 +15894,8 @@ impl<'a> Lower<'a> {
         let iu = self.s.m.undef(self.s.t.i32);
         // A gather at a named level, done as four texel reads (below).
         let mut gathered: Option<[V; 4]> = None;
+        // `LARP_WATER_UNWRITTEN`: whether a fallback tap's texel was traced ([`Self::water_ray_valid`]).
+        let mut valid_ray = None;
         // The results to take the channels from: one, or one per sampler a branch chooses
         // between, with the number of the chosen one (`chosen_samplers`).
         let mut chosen = None;
@@ -16422,6 +16543,13 @@ impl<'a> Lower<'a> {
                 let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
                 vec![self.s.op(c, "textureLoad.i32", Attr::ReadOnly, ret, 66, &args)]
             } else {
+                if kind == 2
+                    && !uav
+                    && !*d16
+                    && super::by_hash::water_fallback_load(super::by_hash::current_hash(), inst.machine.offset)
+                {
+                    valid_ray = self.water_ray_valid(src, &args);
+                }
                 vec![self.s.op(
                     c,
                     "textureLoad.f32",
@@ -16459,6 +16587,13 @@ impl<'a> Lower<'a> {
                     x
                 }
             };
+            let x = match valid_ray {
+                Some(valid) => {
+                    let black = self.s.m.f32(0);
+                    self.s.m.select(c, valid, x, black)
+                }
+                None => x,
+            };
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats, rounded to nearest even by
                 // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
@@ -16487,6 +16622,43 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
+    }
+
+    /// `LARP_WATER_UNWRITTEN` (`by_hash::water_fallback_load`): CS_TemporalResolve2_Water's fallback
+    /// taps. A tap whose ray missed leaves its reflected light unwritten (what the texel held
+    /// before); the guided taps test the ray ID's invalid bit before they take a neighbour's
+    /// light, these do not. The same texel of the ray ID view (same level and coordinates), whose
+    /// invalid bit says whether its light may be taken: false, and the tap reads black, so the
+    /// search goes on to the next neighbour. `None` (the title's load as it is) when the ray ID
+    /// view is not in the same table as the light's. From vodka (TibixDev, larp-amd PR #720,
+    /// d13781ef; vodka 0.7.1), GPL-3.0-or-later.
+    fn water_ray_valid(&mut self, radiance: &Source, args: &[V]) -> Option<V> {
+        let Source::Loaded { load, .. } = radiance else {
+            return None;
+        };
+        let param = self.scalar.get(load)?.param;
+        let (slot, dword) = super::by_hash::water_ray_view(
+            self.table_place(radiance),
+            self.x.native.layout.get(param)?.user_data,
+            &self.x.native.used,
+        )?;
+        let Val::I32(base) = self.user(param, 0) else {
+            return None;
+        };
+        // As in `note_slot`, the host tracks a texture by its 32-byte entry.
+        self.slot_entries.insert((slot, dword / 8));
+        let offset = self.s.m.i32(dword * 4);
+        let address = self.s.m.bin(self.cur, Bin::Add, base, offset);
+        let index = self.heap_slot(RootType::Table, address, false);
+        let mut args = args.to_vec();
+        args[0] = self.s.heap_handle(self.cur, index, false, false, (2, 0x405));
+        let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![self.s.t.i32; 5]);
+        let result = self.s.op(self.cur, "textureLoad.i32", Attr::ReadOnly, ret, 66, &args);
+        let id = self.s.m.extract(self.cur, result, 0);
+        let mask = self.s.m.i32(super::by_hash::WATER_REJECT_BIT);
+        let rejected = self.s.m.bin(self.cur, Bin::And, id, mask);
+        let zero = self.s.m.i32(0);
+        Some(self.s.m.cmp(self.cur, pred::EQ, rejected, zero))
     }
 
     /// Whether `inst` is an `image_load`/`image_load_mip` (non-d16) whose

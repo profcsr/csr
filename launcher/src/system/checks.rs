@@ -3,7 +3,7 @@
 //! rule is tested without touching this PC.
 
 use super::{GIB, GpuFamily, Hardware};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -105,6 +105,7 @@ pub const IDS: &[&str] = &[
     "cpu",
     "tier",
     "ram",
+    "ramchannels",
     "pagefile",
     "disk",
     "windows",
@@ -246,6 +247,35 @@ pub fn run(hw: &Hardware, ctx: &Context) -> Vec<Check> {
         ),
         None => add("ram", Level::Warn, unknown()),
     }
+    // The memory's channels, only where the firmware's names say them.
+    {
+        use super::memory::Layout;
+        let n = |n: &usize| n.to_string();
+        match &hw.memory {
+            Layout::Unknown => {}
+            Layout::Single => add(
+                "ramchannels",
+                Level::Warn,
+                tr("check.ramchannels.one").to_owned(),
+            ),
+            Layout::SameChannel(modules, channel) => add(
+                "ramchannels",
+                Level::Warn,
+                trf(
+                    "check.ramchannels.same",
+                    &[("n", &n(modules)), ("channel", &channel.to_string())],
+                ),
+            ),
+            Layout::Multi(modules, channels) => add(
+                "ramchannels",
+                Level::Pass,
+                trf(
+                    "check.ramchannels.multi",
+                    &[("n", &n(modules)), ("channels", &n(channels))],
+                ),
+            ),
+        }
+    }
 
     // Windows grows a page file it manages itself as it is needed.
     let auto = ctx.paging_files.as_deref().map(super::fixes::paging_auto);
@@ -337,7 +367,7 @@ pub fn run(hw: &Hardware, ctx: &Context) -> Vec<Check> {
     );
 
     // The processor writes the card's memory in place (Resizable BAR /
-    // Smart Access Memory): the native program needs it. Nothing is blocked.
+    // Smart Access Memory): without it the native program runs, slower. Nothing is blocked.
     let name = crate::i18n::tr(super::rebar_name_key(hw.gpu_vendor));
     add(
         "rebar",
@@ -431,6 +461,7 @@ mod tests {
             cores: Some(8),
             threads: Some(16),
             ram: Some(32 * GIB),
+            memory: crate::system::memory::Layout::Multi(2, 2),
             pagefile: Some(16 * GIB),
             display: Some(Display {
                 width: 1920,
@@ -445,6 +476,31 @@ mod tests {
             hags: Some(true),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn memory_in_one_channel_is_a_warning_and_an_unknown_layout_no_row() {
+        use crate::system::memory::Layout;
+        let ctx = Context::default();
+        let with = |memory| {
+            run(
+                &Hardware {
+                    memory,
+                    ..good_pc()
+                },
+                &ctx,
+            )
+        };
+        assert!(!with(Layout::Unknown).iter().any(|c| c.id == "ramchannels"));
+        assert_eq!(level(&with(Layout::Single), "ramchannels"), Level::Warn);
+        assert_eq!(
+            level(&with(Layout::SameChannel(2, 'A')), "ramchannels"),
+            Level::Warn
+        );
+        assert_eq!(
+            level(&with(Layout::Multi(2, 2)), "ramchannels"),
+            Level::Pass
+        );
     }
 
     fn level(c: &[Check], id: &str) -> Level {

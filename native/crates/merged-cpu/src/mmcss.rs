@@ -71,9 +71,53 @@ pub fn join_current_thread() {
     }
 }
 
+// ---- `LARP_AUDIO_MMCSS=1` (off): the sound's decoding threads join MMCSS "Pro Audio" -------------------------------------------------------
+//
+// csr-sound's decoding threads (XMA, Opus, reverb) already run at the mixer's time-critical priority; with this they also join the
+// Multimedia Class Scheduler's "Pro Audio" task, which keeps them scheduled on a busy CPU (crackle on CPU-bound PCs, vodka #365). Where
+// Windows refuses, a line says how to check the MMCSS service. Scheduling only: the same sound. From vodka v0.9.2 d0a599489c (#5286,
+// JoshTheGameDev, its `LARP_AUDIO_MMCSS`), GPL-3.0-or-later.
+
+/// UTF-16 "Pro Audio", NUL-terminated.
+const PRO_AUDIO: [u16; 10] = [b'P' as u16, b'r' as u16, b'o' as u16, b' ' as u16, b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
+
+/// Whether `LARP_AUDIO_MMCSS` asks for it; read once.
+fn audio_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| csr_core::switch::on("LARP_AUDIO_MMCSS"))
+}
+
+/// The calling thread, one of the sound's decoding threads, joins "Pro Audio" when `LARP_AUDIO_MMCSS` asks; nothing otherwise.
+pub fn join_pro_audio() {
+    if !audio_asked() {
+        return;
+    }
+    let mut index = 0u32;
+    // SAFETY: a NUL-terminated task name and room for its index.
+    let joined = !unsafe { windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW(PRO_AUDIO.as_ptr(), &mut index) }.is_null();
+    static SAID: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    if SAID[usize::from(!joined)].fetch_add(1, Relaxed) == 0 {
+        if joined {
+            tracing::info!("sound: the decoding threads join MMCSS \"Pro Audio\" (LARP_AUDIO_MMCSS)");
+        } else {
+            tracing::warn!(
+                "sound: Windows would not let a decoding thread join MMCSS \"Pro Audio\" ({}); sound may crackle on a busy CPU. Check the \
+                 Multimedia Class Scheduler service (Get-Service MMCSS)",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sounds_task_name_is_pro_audio() {
+        let name: String = PRO_AUDIO[..9].iter().map(|&c| char::from(c as u8)).collect();
+        assert_eq!((name.as_str(), PRO_AUDIO[9]), ("Pro Audio", 0));
+    }
 
     #[test]
     fn meant_for_eight_cores_with_two_threads_each() {

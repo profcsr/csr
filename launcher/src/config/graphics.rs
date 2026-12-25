@@ -73,6 +73,8 @@ pub struct Setting {
 }
 
 const ONOFF: &[&str] = &["default", "off", "on"];
+/// A time-of-day dial's levels above the console's.
+const TC_LEVEL: &[&str] = &["default", "high", "ultra"];
 const QUALITY: &[&str] = &["default", "low", "medium", "high", "ultra"];
 const DENSITY: &[&str] = &[
     "default", "0%", "10%", "25%", "40%", "50%", "65%", "75%", "85%", "100%", "125%", "150%",
@@ -396,7 +398,7 @@ pub const NATIVE_SETTINGS: &[Setting] = &[
     s(
         "frame_generator",
         Group::FrameGeneration,
-        &["default", "dlss", "fsr", "xess", "mvfg"],
+        &["default", "dlss", "fsr", "xess", "mvfg", "ditto"],
         "default",
         false,
     ),
@@ -588,6 +590,26 @@ pub const NATIVE_SETTINGS: &[Setting] = &[
     pic("first_person_fov", Group::Picture, FOV),
     pic("cull_area", Group::Picture, ONOFF),
     pic(
+        "colour_strength",
+        Group::Picture,
+        &[
+            "default", "100%", "0%", "50%", "75%", "90%", "110%", "125%", "150%",
+        ],
+    ),
+    pic(
+        "yellow_cast",
+        Group::Picture,
+        &["default", "off", "25%", "50%", "75%", "100%"],
+    ),
+    // PegasusVI's time-of-day dials (the console's unless chosen).
+    pic(
+        "tc_chromatic_aberration",
+        Group::Picture,
+        &["default", "0%", "25%", "50%", "75%"],
+    ),
+    pic("tc_smooth_slod_fade", Group::World, TC_LEVEL),
+    pic("tc_crystal_water", Group::World, TC_LEVEL),
+    pic(
         "weather",
         Group::World,
         &["default", "game", "rain", "varied"],
@@ -616,6 +638,9 @@ pub const NATIVE_SETTINGS: &[Setting] = &[
         Group::RayTracing,
         &["default", "1", "off", "2", "4"],
     ),
+    pic("tc_rt_reflection_roughness", Group::RayTracing, TC_LEVEL),
+    pic("tc_gi_probe_bounce", Group::RayTracing, TC_LEVEL),
+    pic("tc_rt_bvh_distance", Group::RayTracing, TC_LEVEL),
     q("desired_fps", &["default", "30", "40", "60"]),
     q("graphics_quality_preset", &["default", "0", "1", "2", "3"]),
     q(
@@ -657,6 +682,7 @@ pub const NATIVE_SETTINGS: &[Setting] = &[
     own("alert_shaders", Group::Program, ONOFF),
     own("alert_hitches", Group::Program, ONOFF),
     own("alert_integrity", Group::Program, ONOFF),
+    own("alert_runtime", Group::Program, ONOFF),
     own("left_stick_sensitivity", Group::Controller, STICK_SCALES),
     own("left_stick_curve", Group::Controller, STICK_CURVES),
     own("right_stick_sensitivity", Group::Controller, STICK_SCALES),

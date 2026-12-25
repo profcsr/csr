@@ -13,7 +13,9 @@ shader translator, features, overlays and launcher brought over to it.
   (RTX 20 / Turing and newer). Intel graphics cards are not supported.
 - **Processors:** Intel and AMD, 64-bit.
 - **Windows 10 or 11**, 64-bit.
-- **Resizable BAR** turned on (AMD calls it Smart Access Memory).
+- **Resizable BAR** strongly recommended (AMD calls it Smart Access Memory);
+  without it csr runs, but much slower (about a quarter of the frame rate in
+  our test on an RX 6700 XT).
 
 csr is tested on an RX 6000-series card; other cards are supported but less
 tested.
@@ -23,7 +25,9 @@ tested.
 Every shader the title uses is translated 1:1 from the console's own code, on
 your PC. None is replaced by a hand-written stand-in and none is skipped.
 (Ray-tracing shaders trace the card's own ray-tracing structures, built from
-the same geometry.)
+the same geometry.) New translator rules, such as those for reflections at
+GI Ultra, are exact at the console's resolution; shader options that change
+the picture are opt-in.
 
 ## Fair defaults: gates G1-G6
 
@@ -50,21 +54,37 @@ an issue.
 
 ## Features
 
-- **Upscaling:** FSR 4.x, XeSS, DLSS and DittoSR.
-- **Frame generation:** FSR, XeSS, MVFG and DLSS frame generation, switched
-  live in F10 (off by default).
+- **Upscaling:** FSR 4.x, XeSS, DLSS and DittoSR; AMD FSR Ray Regeneration on
+  an RX 9000 (opt-in).
+- **Frame generation:** FSR, XeSS, MVFG, DLSS and DittoSR frame generation,
+  switched live in F10 (off by default).
 - **F9 overlay:** performance and info, with real and generated frame counts.
-- **F10 menu:** larp's settings menu, most rows live.
+- **F1 and F10 menus:** csr's menu (F1) and larp's settings menu (F10), most
+  rows live; device presets applied only when you confirm one. Their keys can
+  be moved to others.
+- **Picture options** (opt-in): colour strength, yellow-cast reduction,
+  time-of-day dials, full-detail reflections, field of view for each view, HDR
+  black level and brightness.
 - **Controller and keyboard:** DualSense haptics (USB and Bluetooth), speaker
-  and police radio on the pad's speaker; sprint toggle; stick curves; letter
-  keys by their place on the keyboard (AZERTY, QWERTZ and others).
+  and police radio on the pad's speaker; sprint toggle; stick curves and a
+  dead zone for worn sticks; letter keys by their place on the keyboard
+  (AZERTY, QWERTZ and others); opt-in keyboard gas ramp, smooth keyboard
+  steering, aiming sensitivity and mouse flight.
+- **Window:** its place and screen kept between starts, or a screen of your
+  choice; Exit Game in the pause menu.
 - **Photos:** photo mode and phone photos saved as full-size PNG.
 - **Weather fix** (opt-in).
-- **AMD Anti-Lag 2** (opt-in, AMD only).
-- **Crash reports:** a report and a small memory dump after a crash;
-  Ctrl+F12 zips the logs for a bug report.
+- **AMD Anti-Lag 2** (opt-in, AMD only); NVIDIA Reflex with PC Latency in
+  NVIDIA's overlay (NVIDIA only).
+- **Your own ReShade or OptiScaler** (opt-in): csr never ships or downloads
+  them.
+- **Stability:** guards for the title's known crash and freeze spots, on by
+  default; each changes only its crash.
+- **Crash reports:** a report and a small memory dump after a crash, with the
+  known cause and what helps; logs of the last 30 starts kept; Ctrl+F12 zips
+  the logs for a bug report.
 - **Launcher (`csr.exe`):** profiles, switches, save backups, shader prepare
-  with progress, and the pack made on your PC.
+  with progress, the pack made on your PC, and the last run's video memory.
 
 ## Install and play
 

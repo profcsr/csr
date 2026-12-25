@@ -175,7 +175,8 @@ pub(crate) fn frame() {
         return;
     }
     // SAFETY: a plain query.
-    let held = |i: usize| bound[i].iter().any(|&vk| unsafe { GetAsyncKeyState(vk.into()) } < 0);
+    let swapped = crate::keys::buttons_swapped(); // csr: the logical mouse buttons
+    let held = |i: usize| bound[i].iter().any(|&vk| unsafe { GetAsyncKeyState(crate::keys::physical(vk, swapped).into()) } < 0);
     let Some((lt, rt)) = poll([(held(0), held(1)), (held(2), held(3)), (held(4), held(5))]) else { return };
     tracing::info!("input: keys press the triggers with {} and {}", shown(lt), shown(rt));
     let keep = move || {

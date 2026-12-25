@@ -47,6 +47,8 @@ pub(super) enum Generator {
     Xess,
     /// larp's own, from the engine's motion vectors and depth, on any card ([`super::mvfg`]): by our pacer.
     Mvfg,
+    /// DittoSR's, FidelityFX's frame generation in DittoSR's library ([`super::fsrfg`] on [`super::fsr::ditto`]): by our pacer.
+    Ditto,
 }
 
 impl Generator {
@@ -56,12 +58,13 @@ impl Generator {
             Generator::Fsr => "FSR",
             Generator::Xess => "XeSS",
             Generator::Mvfg => "MVFG",
+            Generator::Ditto => "DittoSR",
         }
     }
 }
 
 static ASKED: AtomicU32 = AtomicU32::new(0);
-/// As the settings have it: 0 not said (DLSS where the card has it, else FSR), 1 DLSS, 2 FSR, 3 XeSS, 4 MVFG.
+/// As the settings have it: 0 not said (DLSS where the card has it, else FSR), 1 DLSS, 2 FSR, 3 XeSS, 4 MVFG, 5 DittoSR.
 static WHO: AtomicU32 = AtomicU32::new(0);
 /// How many DLSS makes at the most on this card, or why none.
 static OFFERED: OnceLock<Result<u32, String>> = OnceLock::new();
@@ -101,6 +104,7 @@ fn generator_of(who: u32, dlss: Option<&Result<u32, String>>) -> Generator {
         2 => Generator::Fsr,
         3 => Generator::Xess,
         4 => Generator::Mvfg,
+        5 => Generator::Ditto,
         _ if matches!(dlss, Some(Ok(1..))) => Generator::Dlss,
         _ => Generator::Fsr,
     }
@@ -257,7 +261,8 @@ fn running_of(who: Generator, made: u32, owner: super::fgswitch::Owner) -> Runni
 
 /// What the player asks for.
 pub(super) fn asked() -> (u32, Generator) {
-    (ASKED.load(Relaxed), generator())
+    // csr: none while the player's ReShade runs (LARP_RESHADE).
+    (if crate::system::reshade::loaded() { 0 } else { ASKED.load(Relaxed) }, generator())
 }
 
 /// How many are made to each frame, or why none.
@@ -265,11 +270,16 @@ pub(super) fn wanted() -> Result<u32, String> {
     if let Some(why) = held(&GAVE_UP).clone() {
         return Err(why);
     }
+    if ASKED.load(Relaxed) > 0 && crate::system::reshade::loaded() {
+        return Err("ReShade runs (LARP_RESHADE=1): frame generation stays off while it does".to_owned());
+    }
     if ASKED.load(Relaxed) > 0 && NOT_IN_CUTSCENES.load(Relaxed) && crate::watch::cutscene_plays() {
         return Ok(0);
     }
     let nobody = Err("DLSS does not make the engine's picture as large as the screen, and what is needed of a frame comes from there".to_owned());
-    allowed_with(asked(), OFFERED.get().unwrap_or(&nobody), &xess(), &fsr(), super::fgswitch::way())
+    let asked = asked();
+    let fsr = if asked.1 == Generator::Ditto { ditto() } else { fsr() };
+    allowed_with(asked, OFFERED.get().unwrap_or(&nobody), &xess(), &fsr, super::fgswitch::way())
 }
 
 /// What AMD's frame generation makes at the most to each frame in this run (one, 2x), or why it makes none: on AMD's swap chain where it
@@ -279,6 +289,15 @@ fn fsr() -> Result<u32, String> {
         Ok(1)
     } else {
         Err("AMD's frame generation is not to be had: amd_fidelityfx_framegeneration_dx12.dll goes beside AMD's loader in the folder fsr".into())
+    }
+}
+
+/// What DittoSR's frame generation makes at the most to each frame (one, 2x, by our pacer), or why it makes none.
+fn ditto() -> Result<u32, String> {
+    if super::fsr::ditto_there() {
+        Ok(1)
+    } else {
+        Err("DittoSR's frame generation is not to be had: amd_fidelityfx_dx12.dll goes in the folder dittosr (or LARP_DITTOSR_PATH)".into())
     }
 }
 
@@ -296,7 +315,7 @@ fn xess() -> Result<u32, String> {
     })
 }
 
-/// `xess`, `fsr`: as [`xess`] and [`fsr`] say; `way`: who owns the window's buffers, and whether they are made anew for the choice in a moment.
+/// `xess`, `fsr`: as [`xess`] and [`fsr`] say (`fsr`: [`ditto`]'s where DittoSR is asked for); `way`: who owns the window's buffers, and whether they are made anew for the choice in a moment.
 /// Intel's and AMD's swap chains generate only for their own generator; our pacer only on our buffers.
 fn allowed_with(
     (count, who): (u32, Generator),
@@ -314,6 +333,7 @@ fn allowed_with(
         _ if way.now == Owner::Intel => Err("Intel's swap chain presents, and its library cannot let go of it while the game runs: another generator takes effect at the next start".into()),
         Generator::Fsr => fsr.clone().map(|most| count.min(most)),
         _ if way.now == Owner::Amd => Err("AMD's swap chain presents: another generator starts once the window's buffers are ours again".into()),
+        Generator::Ditto => fsr.clone().map(|most| count.min(most)),
         Generator::Dlss => offered.clone().map(|most| count.min(most)),
         Generator::Mvfg => Ok(count.min(super::mvfg::MOST)),
     }
@@ -330,6 +350,11 @@ pub(super) fn xess_asked() -> u32 {
 /// XeSS is to make pictures now (not while a cutscene rests it, nor once it gave up).
 pub(super) fn xess_wanted() -> bool {
     asked().1 == Generator::Xess && matches!(wanted(), Ok(1..))
+}
+
+/// DLSS is to make pictures now (not while a cutscene rests it, nor once it gave up).
+pub(super) fn dlss_wanted() -> bool {
+    asked().1 == Generator::Dlss && matches!(wanted(), Ok(1..))
 }
 
 /// FSR is to make pictures now (not while a cutscene rests it, nor once it gave up).
@@ -670,6 +695,8 @@ pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &T
         tracing::warn!("frame generation: a frame without: the camera is not the one of the upscaler: {camera:?}, planes {:?}, angle {}", said.planes, said.fov);
     }
     let consumed = super::warp::seen(view.filter(|_| !said.reset));
+    // (The generators' reset, guarded if asked: [`super::fg_reset`]. The upscaler was told the title's.)
+    let said = Said { reset: super::fg_reset::reset(said.reset, view.as_ref()), ..said };
     Some(Inputs { copies, said, view, consumed })
 }
 
@@ -745,8 +772,59 @@ pub(super) fn take() -> Option<Inputs> {
         super::fgskip::held();
         return None;
     }
+    let mut taken = taken;
+    if let Some(inputs) = taken.as_mut()
+        && let Some(gap) = held(&GAP).step(Instant::now())
+    {
+        // A hitch, a menu or a load since the last frame with inputs: the generators' history starts anew, as at the engine's own reset.
+        inputs.said.reset = true;
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.fetch_add(1, Relaxed) < 8 {
+            tracing::info!(
+                gap_ms = gap.as_millis() as u64,
+                "frame generation: history starts anew after a hitch, menu or load between frames with inputs (said 8 times at most)"
+            );
+        }
+    }
     taken
 }
+
+// ---- A gap between frames ------------------------------------------------------------------------------------------------------------------
+
+/// The shortest gap between the engine's frames ([`is_gap`]).
+const GAP_FLOOR: Duration = Duration::from_millis(100);
+
+/// Whether `step` between two of the engine's frames with inputs is a gap (a hitch, a menu, a load): over 100 ms and over three times the
+/// `usual` frame time (none: not known yet). After one the generators' history starts anew. The rule of larp-more-better v0.8.0 (b72e757,
+/// `crates/larp-gpu/src/dlssfg.rs` `history_gap`, REA, GPL-3.0-or-later), by way of larp (591f32a8b6).
+fn is_gap(step: Duration, usual: Option<Duration>) -> bool {
+    step > GAP_FLOOR.max(usual.map_or(Duration::ZERO, |u| u.saturating_mul(3)))
+}
+
+/// The engine's frames with inputs, as frame generation is given them: when the last one came, and the usual time between them (seven
+/// eighths of the one before and an eighth of the step, gaps left out). larp-more-better v0.8.0 (`history_gap`, `inputs_gap`).
+#[derive(Clone, Copy, Debug, Default)]
+struct GapClock {
+    last: Option<Instant>,
+    usual: Option<Duration>,
+}
+
+impl GapClock {
+    const NEW: GapClock = GapClock { last: None, usual: None };
+
+    /// A frame with inputs at `now`: the gap since the one before, if it was one ([`is_gap`]).
+    fn step(&mut self, now: Instant) -> Option<Duration> {
+        let before = self.last.replace(now)?;
+        let step = now.saturating_duration_since(before);
+        if is_gap(step, self.usual) {
+            return Some(step);
+        }
+        self.usual = Some(self.usual.map_or(step, |usual| (usual * 7 + step) / 8));
+        None
+    }
+}
+
+static GAP: Mutex<GapClock> = Mutex::new(GapClock::NEW);
 
 // ---- Held back at the start of the world --------------------------------------------------------------------------------------------------
 

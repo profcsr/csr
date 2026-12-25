@@ -1,6 +1,6 @@
 //! "Get dependencies" and "Repair": the runtimes the native program loads
 //! (Direct3D 12 Agility SDK, AMD FidelityFX, Intel XeSS, SDL3, NVIDIA DLSS on
-//! an NVIDIA card and, when
+//! an NVIDIA card, AMD's Ray Regeneration denoiser on an RX 9000 and, when
 //! Windows lacks it, the Visual C++ runtime), from their vendors' own sites.
 //!
 //! Rules:
@@ -75,8 +75,8 @@ pub struct Item {
     /// or too old.
     #[serde(default)]
     pub system: Option<System>,
-    /// Only for one maker's cards (`"nvidia"`): elsewhere it is not needed,
-    /// so nothing of it is checked or fetched.
+    /// Only for one kind of card (one of [`CARDS`]): elsewhere it is not
+    /// needed, so nothing of it is checked or fetched.
     #[serde(default)]
     pub card: Option<String>,
     pub files: Vec<Pinned>,
@@ -154,7 +154,7 @@ impl Manifest {
             if item.files.is_empty() {
                 return bad("no files");
             }
-            if item.card.as_deref().is_some_and(|c| c != "nvidia") {
+            if item.card.as_deref().is_some_and(|c| !CARDS.contains(&c)) {
                 return bad("card is not known");
             }
             if item.system.is_some() && item.files.len() != 1 {
@@ -449,21 +449,47 @@ fn check_file(
     c
 }
 
+/// The kinds of card an item may be only for (`card`): NVIDIA's (DLSS), and
+/// AMD's RDNA 4, the Radeon RX 9000 (FSR Ray Regeneration's denoiser, which
+/// AMD's runtime runs on no other card).
+pub const CARDS: [&str; 2] = ["nvidia", "amd-rdna4"];
+
+/// The kinds of [`CARDS`] this PC has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cards {
+    pub nvidia: bool,
+    pub amd_rdna4: bool,
+}
+
+impl Cards {
+    /// Whether an item for `card` is needed here (an unknown kind: no).
+    pub fn has(self, card: &str) -> bool {
+        match card {
+            "nvidia" => self.nvidia,
+            "amd-rdna4" => self.amd_rdna4,
+            _ => false,
+        }
+    }
+}
+
 /// Every item's state beside the program in `bin`.
-/// `nvidia`: the PC has an NVIDIA card (items for one are skipped otherwise).
-pub fn check(manifest: &Manifest, bin: &Path, nvidia: bool) -> Vec<ItemCheck> {
+/// `cards`: the PC's kinds of card (items for another are skipped).
+pub fn check(manifest: &Manifest, bin: &Path, cards: Cards) -> Vec<ItemCheck> {
     for_card(
         manifest,
         check_with(manifest, bin, &system_folder(), file_version),
-        nvidia,
+        cards,
     )
 }
 
 /// Items for a card the PC does not have become [`State::NotNeeded`].
-fn for_card(manifest: &Manifest, mut checks: Vec<ItemCheck>, nvidia: bool) -> Vec<ItemCheck> {
+fn for_card(manifest: &Manifest, mut checks: Vec<ItemCheck>, cards: Cards) -> Vec<ItemCheck> {
     for c in &mut checks {
         let item = manifest.items.iter().find(|i| i.id == c.id);
-        if item.and_then(|i| i.card.as_deref()) == Some("nvidia") && !nvidia {
+        if item
+            .and_then(|i| i.card.as_deref())
+            .is_some_and(|card| !cards.has(card))
+        {
             c.state = State::NotNeeded;
             for f in &mut c.files {
                 f.state = State::NotNeeded;
@@ -1150,13 +1176,106 @@ mod tests {
     fn nvidia_items_are_not_needed_elsewhere() {
         let m = Manifest::builtin();
         let bin = std::env::temp_dir().join(format!("csr-deps-card-{}", std::process::id()));
-        let amd = for_card(m, check_with(m, &bin, &bin, |_| None), false);
+        let amd = for_card(m, check_with(m, &bin, &bin, |_| None), Cards::default());
         let dlss = amd.iter().find(|c| c.id == "dlss").unwrap();
         assert_eq!(dlss.state, State::NotNeeded);
         assert!(!plan(&amd, Mode::Get).contains(&"dlss".to_string()));
         assert!(!plan(&amd, Mode::Repair).contains(&"dlss".to_string()));
-        let nv = for_card(m, check_with(m, &bin, &bin, |_| None), true);
+        let nv = for_card(
+            m,
+            check_with(m, &bin, &bin, |_| None),
+            Cards {
+                nvidia: true,
+                amd_rdna4: false,
+            },
+        );
         assert!(plan(&nv, Mode::Get).contains(&"dlss".to_string()));
+        assert!(!plan(&nv, Mode::Get).contains(&"fsr-denoiser".to_string()));
+    }
+
+    /// AMD's denoiser (FSR Ray Regeneration) only on an RX 9000: an RX 6000
+    /// or 7000 (as here) and NVIDIA's cards leave it alone, Get fetches it
+    /// on an RX 9000, from AMD's own release beside the other FSR files.
+    #[test]
+    fn the_denoiser_is_for_an_rx_9000_only() {
+        let m = Manifest::builtin();
+        let item = m.items.iter().find(|i| i.id == "fsr-denoiser").unwrap();
+        assert_eq!(
+            (item.card.as_deref(), item.vendor.as_str()),
+            (Some("amd-rdna4"), "AMD")
+        );
+        let file = &item.files[0];
+        assert_eq!(file.to, "fsr/amd_fidelityfx_denoiser_dx12.dll");
+        assert_eq!(
+            (file.size, file.version.as_deref()),
+            (8993552, Some("1.2.1.4555"))
+        );
+        let fsr = m.items.iter().find(|i| i.id == "fsr").unwrap();
+        let commit = |url: &str| url.split('/').nth(6).map(str::to_owned);
+        assert_eq!(
+            commit(file.url.as_deref().unwrap()),
+            commit(fsr.files[0].url.as_deref().unwrap())
+        );
+        assert!(
+            file.url
+                .as_deref()
+                .unwrap()
+                .ends_with("/Kits/FidelityFX/signedbin/amd_fidelityfx_denoiser_dx12.dll")
+        );
+        let bin = std::env::temp_dir().join(format!("csr-deps-rdna4-{}", std::process::id()));
+        for cards in [
+            Cards::default(),
+            Cards {
+                nvidia: true,
+                amd_rdna4: false,
+            },
+        ] {
+            let checks = for_card(m, check_with(m, &bin, &bin, |_| None), cards);
+            let c = checks.iter().find(|c| c.id == "fsr-denoiser").unwrap();
+            assert_eq!(c.state, State::NotNeeded, "{cards:?}");
+            assert!(!plan(&checks, Mode::Get).contains(&"fsr-denoiser".to_string()));
+            assert!(!plan(&checks, Mode::Repair).contains(&"fsr-denoiser".to_string()));
+            // (The FSR files themselves are for every card.)
+            assert!(plan(&checks, Mode::Get).contains(&"fsr".to_string()));
+        }
+        let rdna4 = for_card(
+            m,
+            check_with(m, &bin, &bin, |_| None),
+            Cards {
+                nvidia: false,
+                amd_rdna4: true,
+            },
+        );
+        assert!(plan(&rdna4, Mode::Get).contains(&"fsr-denoiser".to_string()));
+        assert!(!plan(&rdna4, Mode::Get).contains(&"dlss".to_string()));
+        assert!(
+            Cards {
+                nvidia: true,
+                amd_rdna4: true
+            }
+            .has("amd-rdna4")
+                && !Cards::default().has("amd-rdna4")
+                && !Cards {
+                    nvidia: true,
+                    amd_rdna4: true
+                }
+                .has("intel")
+        );
+    }
+
+    #[test]
+    fn a_card_kind_not_known_is_refused() {
+        let list = |card: &str| {
+            format!(
+                r#"{{"schema":1,"items":[{{"id":"x","name":"x","vendor":"v","version":"1","page":"https://github.com/a","card":"{card}",
+                "files":[{{"to":"x.dll","url":"https://github.com/a/b","size":1,"sha256":"{}"}}]}}]}}"#,
+                "a".repeat(64)
+            )
+        };
+        assert!(Manifest::parse(&list("nvidia")).is_ok());
+        assert!(Manifest::parse(&list("amd-rdna4")).is_ok());
+        assert!(Manifest::parse(&list("amd")).is_err());
+        assert!(Manifest::parse(&list("rdna4")).is_err());
     }
 
     #[test]
@@ -1394,7 +1513,7 @@ mod tests {
     fn winhttp_gets_the_pinned_sdl() {
         let m = Manifest::builtin().clone();
         let bin = test_dir("deps-live");
-        let checks = check(&m, &bin, false);
+        let checks = check(&m, &bin, Cards::default());
         let progress = Shared::default();
         let stop = AtomicBool::new(false);
         let install = |_: &Path, _: &[String]| Err("not in a test".to_string());
@@ -1410,7 +1529,7 @@ mod tests {
         };
         let out = job.run(&checks, &["sdl".to_string()]);
         assert!(out[0].result.is_ok(), "{out:?}");
-        let after = check(&m, &bin, false);
+        let after = check(&m, &bin, Cards::default());
         assert_eq!(
             after.iter().find(|c| c.id == "sdl").unwrap().state,
             State::Ok

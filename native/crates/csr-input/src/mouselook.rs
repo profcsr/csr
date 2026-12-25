@@ -141,6 +141,8 @@ impl LookMotion {
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static AFTER: AtomicUsize = AtomicUsize::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
+/// csr: the player aims a weapon on foot now (`mnk`, each frame): the look takes `ways::ads_sensitivity` times its own.
+static ARMED_AIMING: AtomicBool = AtomicBool::new(false);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 static RIGHT_STICK_OVERRIDE: AtomicBool = AtomicBool::new(false);
@@ -295,7 +297,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         return;
     }
 
-    let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed));
+    let sens = aiming_sensitivity(f32::from_bits(SENS_BITS.load(Ordering::Relaxed)), crate::ways::ads_sensitivity(), ARMED_AIMING.load(Ordering::Relaxed)); // csr: ads_sensitivity
     // SAFETY: these are the two look scales in the live LookInputBlock.
     let zoom = |at: usize| {
         let z = unsafe { (block as *const u8).add(at).cast::<f32>().read_unaligned() };
@@ -474,6 +476,22 @@ pub(crate) fn set_sensitivity(rad: f32) -> f32 {
     let clamped = if rad.is_finite() { rad } else { DEFAULT_SENS }.clamp(0.00005, 0.05);
     SENS_BITS.store(clamped.to_bits(), Ordering::Relaxed);
     clamped
+}
+
+/// csr: the map's wheel, the other way round with `map_wheel_invert`. From larp (`mapmouse.rs` `LARP_MAP_WHEEL_INVERT`, larp-amd picks155x,
+/// GPL-3.0-or-later).
+fn map_wheel(wheel: i32, invert: bool) -> i32 {
+    if invert { wheel.saturating_neg() } else { wheel }
+}
+
+/// csr: whether the player aims a weapon on foot now (each frame, from the keys' and the mouse's sample).
+pub(crate) fn set_armed_aiming(on: bool) {
+    ARMED_AIMING.store(on, Ordering::Relaxed);
+}
+
+/// csr: `base` radians a count, times `ads` while aiming a weapon on foot (`ads_sensitivity`), within the look's bounds.
+fn aiming_sensitivity(base: f32, ads: f32, armed_aiming: bool) -> f32 {
+    if armed_aiming && ads != 1.0 { (base * ads).clamp(0.000_005, 0.05) } else { base }
 }
 
 /// Updates live vertical look inversion (`InvertY`).
@@ -787,10 +805,68 @@ pub fn window_message(hwnd: *mut std::ffi::c_void, message: u32, lparam: isize) 
     let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if foreground == hwnd && RAW_WINDOW.swap(hwnd as usize, Ordering::Relaxed) != hwnd as usize {
         register_raw(hwnd);
+    } else if foreground == hwnd && focus_message(message) && reclaim_wanted() && reclaim_due() { // csr: LARP_MOUSE_RECLAIM
+        reclaim_raw(hwnd);
     }
     if message == WM_INPUT && CAPTURED.load(Ordering::Relaxed) {
         raw_input(lparam);
     }
+}
+
+/// csr: whether `message` tells the window it has the focus again (activated, or the keyboard focus come back).
+fn focus_message(message: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_SETFOCUS};
+    matches!(message, WM_ACTIVATE | WM_SETFOCUS)
+}
+
+/// csr: whether `LARP_MOUSE_RECLAIM` leaves the reclaim on (the default; an off word leaves the registration as another program left it).
+fn reclaim_wanted() -> bool {
+    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WANTED.get_or_init(|| {
+        !matches!(std::env::var("LARP_MOUSE_RECLAIM").ok().as_deref().map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
+    })
+}
+
+/// csr: the least time between two looks at the registration: focus messages come in bursts.
+const RECLAIM_GAP_MS: u64 = 250;
+
+/// csr: whether a look at the registration is due at `now` (ms, from 1), the last at `last` (0: none yet).
+fn reclaim_due_at(now: u64, last: u64) -> bool {
+    last == 0 || now >= last.saturating_add(RECLAIM_GAP_MS)
+}
+
+fn reclaim_due() -> bool {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let due = reclaim_due_at(now, LAST_MS.load(Ordering::Relaxed));
+    if due {
+        LAST_MS.store(now, Ordering::Relaxed);
+    }
+    due
+}
+
+/// csr: whether the registration Windows has (`None`: could not be read) is to be taken back for the game window: another window has it, or
+/// nobody. An unknown answer is left alone, so two components never take it from each other in turns.
+fn reclaims(owner: Option<MouseOwner>) -> bool {
+    matches!(owner, Some(MouseOwner::Other(_) | MouseOwner::Unregistered))
+}
+
+/// csr: the game window has the focus again; an overlay (Discord, Steam, the Game Bar) that took or removed the mouse's raw input
+/// meanwhile left mouse look dead: it is registered on the game window again, the first time said in the log.
+///
+/// Lineage: larp (`gameinput/mouse.rs` `register_raw_mouse_inner` and `os_raw_mouse_registered_to`, larp-amd picks155x,
+/// `LARP_MOUSE_RECLAIM`), a port of funk-larp v2.2.0's reclaim; GPL-3.0-or-later.
+fn reclaim_raw(hwnd: *mut std::ffi::c_void) {
+    let owner = registered_raw_devices().map(|devices| mouse_owner(&devices, hwnd));
+    if !reclaims(owner) {
+        return;
+    }
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        tracing::info!("mouse aiming: another program took or removed the raw mouse input; taken back for the game window (LARP_MOUSE_RECLAIM=0 leaves it)")
+    });
+    register_raw(hwnd);
 }
 
 fn register_raw(hwnd: *mut std::ffi::c_void) {
@@ -1396,7 +1472,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
         return;
     }
     let drag = mm::take_drag();
-    let wheel = mm::take_zoom_wheel();
+    let wheel = map_wheel(mm::take_zoom_wheel(), crate::ways::on("map_wheel_invert")); // csr: map_wheel_invert
     let follow = mm::map_cursor_active();
     if !follow && drag.is_none() && wheel == 0 {
         return;
@@ -1946,6 +2022,44 @@ mod tests {
             DestroyWindow(ours);
             DestroyWindow(theirs);
         }
+    }
+
+    #[test]
+    fn the_maps_wheel_turns_round_only_when_asked() {
+        assert_eq!(super::map_wheel(120, false), 120);
+        assert_eq!(super::map_wheel(120, true), -120);
+        assert_eq!(super::map_wheel(i32::MIN, true), i32::MAX);
+    }
+
+    #[test]
+    fn ads_sensitivity_scales_only_while_aiming_armed() {
+        use super::aiming_sensitivity;
+        assert_eq!(aiming_sensitivity(0.0015, 0.5, false), 0.0015);
+        assert!((aiming_sensitivity(0.0015, 0.5, true) - 0.00075).abs() < 1e-9);
+        assert_eq!(aiming_sensitivity(0.0015, 1.0, true), 0.0015, "1: as it comes, to the bit");
+        assert!(crate::ways::is("ads_sensitivity"));
+    }
+
+    #[test]
+    fn the_mouse_is_taken_back_only_from_another_window_or_from_nobody() {
+        use super::{MouseOwner, reclaims};
+        assert!(reclaims(Some(MouseOwner::Other(0x7999))));
+        assert!(reclaims(Some(MouseOwner::Other(0))));
+        assert!(reclaims(Some(MouseOwner::Unregistered)));
+        assert!(!reclaims(Some(MouseOwner::Ours)));
+        assert!(!reclaims(None), "an unknown answer is left alone");
+    }
+
+    #[test]
+    fn the_registration_is_looked_at_at_most_every_quarter_second() {
+        use super::{RECLAIM_GAP_MS, reclaim_due_at};
+        assert!(reclaim_due_at(1, 0));
+        assert!(!reclaim_due_at(100, 1));
+        assert!(!reclaim_due_at(RECLAIM_GAP_MS, 1));
+        assert!(reclaim_due_at(RECLAIM_GAP_MS + 1, 1));
+        assert!(super::focus_message(windows_sys::Win32::UI::WindowsAndMessaging::WM_SETFOCUS));
+        assert!(super::focus_message(windows_sys::Win32::UI::WindowsAndMessaging::WM_ACTIVATE));
+        assert!(!super::focus_message(windows_sys::Win32::UI::WindowsAndMessaging::WM_INPUT));
     }
 
     /// End to end: the real `hustler-raw-mouse` thread notices a later

@@ -47,7 +47,6 @@ pub static ROWS: &[Row] = &[
     now("what_limits_fps", "HUSTLER_WHAT_LIMITS_FPS", &["0", "1"]),
     now("advisor", "HUSTLER_ADVISOR", &["1", "0"]),
     now("fps_line", "HUSTLER_FPS_LINE", &["1", "0"]),
-    always("rebar", "The game writes straight into the card's memory. The renderer needs that and has no other way."),
     always("wc_no_back", "Only the few pictures the game itself reads are copied back."),
     always("inplace_view", "The card reads the game's memory where it is; nothing is copied for it first."),
     always("soft_views", "No Windows views of the memory are made or cut, so there is nothing to freeze at."),

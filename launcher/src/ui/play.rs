@@ -53,6 +53,9 @@ impl App {
                 ("state.needs_engine", Tone::Bad, Some("err.pack_missing"))
             }
             Err(PlanError::Elevated) => ("state.elevated", Tone::Bad, Some("err.elevated")),
+            Err(PlanError::StrayDll(_)) => {
+                ("state.stray_dll", Tone::Bad, Some("state.stray_dll.why"))
+            }
             Ok(_) if !self.shaders_ready() => (
                 "state.needs_shaders",
                 Tone::Warn,
@@ -72,9 +75,9 @@ impl App {
             .or_else(|| self.hw.as_ref().and_then(|h| h.card_writes))
     }
 
-    /// The native program needs it: when it is off, how to turn it on. Play
-    /// is not blocked (the program says what it lacks and refuses the card,
-    /// or runs badly).
+    /// When it is off, how to turn it on. Play is not blocked: the native
+    /// program runs without it, slower (its memory for the card is then
+    /// ordinary memory the card reads over PCIe).
     fn rebar_notice(&mut self, ui: &mut egui::Ui) {
         if self.card_writes() != Some(false) || self.running() {
             return;
@@ -423,10 +426,7 @@ impl App {
     /// G6: the next start is the declared console preset, with no
     /// picture-changing row, option or profile.
     pub(super) fn start_is_preset(&self) -> bool {
-        graphics::picture_changes(&self.ini).is_empty()
-            && self.settings.on_in(Tier::ChangesPicture).is_empty()
-            && self.settings.profile_vars(false).is_empty()
-            && self.settings.profile_rows(false).is_empty()
+        crate::config::start_is_preset(&self.settings, &self.ini)
     }
 
     fn glance_card(&mut self, ui: &mut egui::Ui) {
@@ -492,7 +492,7 @@ impl App {
                     ui.label(count(Tier::SafeTuning).to_string());
                 });
                 widgets::fact(ui, tr("glance.picture_opts"), |ui| {
-                    ui.label(count(Tier::ChangesPicture).to_string());
+                    ui.label(self.settings.picture_options_on().len().to_string());
                 });
                 widgets::fact(ui, tr("glance.shortcuts"), |ui| {
                     let n = count(Tier::Experimental);
@@ -502,6 +502,12 @@ impl App {
                         widgets::badge_icon(ui, theme::icon::WARNING, &n.to_string(), Tone::Bad);
                     }
                 });
+                let n = count(Tier::Diagnostics);
+                if n > 0 {
+                    widgets::fact(ui, tr("glance.diagnostics"), |ui| {
+                        widgets::badge(ui, &n.to_string(), Tone::Neutral);
+                    });
+                }
                 let vendor = self.hw().gpu_vendor;
                 let name = tr(crate::system::rebar_name_key(vendor));
                 widgets::fact(ui, name, |ui| match self.card_writes() {
@@ -647,6 +653,7 @@ pub(super) fn value_label(key: &str, value: &str) -> String {
         ("upscaler", "off") => tr("gfx.upscaler.off").to_string(),
         ("upscaler", "default") => tr("gfx.upscaler.engine_default").to_string(),
         ("upscaler" | "frame_generator", "xess") => "XeSS".to_string(),
+        ("frame_generator", "ditto") => "DittoSR".to_string(),
         ("frame_generator", v) => v.to_uppercase(),
         (_, "default") => tr("gfx.value.default").to_string(),
         (_, "off") => tr("glance.off").to_string(),
@@ -723,6 +730,21 @@ fn report_body(ui: &mut egui::Ui, r: &Report) {
                 RichText::new(line)
                     .font(theme::mono(12.0))
                     .color(theme::TEXT_3),
+            )
+            .wrap(),
+        );
+    }
+    // The crash report's known cause, in its own words (English).
+    if let Some((cause, helps)) = &sum.known {
+        ui.add(
+            egui::Label::new(
+                RichText::new(trf("summary.known", &[("cause", cause)])).color(theme::TEXT_2),
+            )
+            .wrap(),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(trf("summary.helps", &[("helps", helps)])).color(theme::TEXT_2),
             )
             .wrap(),
         );
@@ -823,6 +845,18 @@ fn report_body(ui: &mut egui::Ui, r: &Report) {
                 Tone::Neutral
             };
             widgets::badge(ui, &text, tone).on_hover_text(tr("summary.fg.tip"));
+        });
+    }
+    // The most card memory the game had, against Windows' budget then.
+    if let Some((most, budget, over, _)) = sum.card_memory {
+        widgets::fact(ui, tr("summary.vram"), |ui| {
+            let gb = |mib: u64| format!("{:.1}", mib as f64 / 1024.0);
+            let text = trf(
+                "summary.vram.value",
+                &[("most", &gb(most)), ("budget", &gb(budget))],
+            );
+            let tone = if over > 0 { Tone::Warn } else { Tone::Good };
+            widgets::badge(ui, &text, tone).on_hover_text(tr("summary.vram.tip"));
         });
     }
     if sum.developer_mode {

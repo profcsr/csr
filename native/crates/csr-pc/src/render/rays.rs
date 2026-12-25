@@ -439,12 +439,15 @@ pub(crate) struct Counts {
     pub(crate) not_built: AtomicU64,
     /// Structures whose triangles have no room in the pool beside them (a gate's: programs that look a hit up find no triangle).
     pub(crate) unkept: AtomicU64,
+    /// 1 where the structures' numbers could not be kept apart from the game's ([`super::numbers`]; a gate's: a file's structure the process
+    /// put at one of them is taken for ours and never built).
+    pub(crate) shared_numbers: AtomicU64,
 }
 
 impl Counts {
     /// Gate G2's count ([`Rays::g2`]).
     pub(crate) fn g2(&self) -> u64 {
-        [&self.stood_in, &self.unfilled, &self.reserved_short, &self.not_built, &self.unkept].iter().map(|c| c.load(Relaxed)).sum()
+        [&self.stood_in, &self.unfilled, &self.reserved_short, &self.not_built, &self.unkept, &self.shared_numbers].iter().map(|c| c.load(Relaxed)).sum()
     }
 }
 
@@ -479,6 +482,8 @@ pub(crate) struct Rays {
     /// What became of each structure, if somebody looks at them ([`super::listing::follows_rays`]): when, what, its address, and a number.
     past: Mutex<Vec<(u64, &'static str, u64, u64)>>,
     pub(super) counts: Counts,
+    /// The process's addresses of the structures' numbers, reserved while they are ours ([`super::numbers`]).
+    _apart: Option<super::numbers::Apart>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the rest is atomics and mutexes.
@@ -588,7 +593,16 @@ impl Rays {
             };
             (queue, signature.clone(), [make(CODE[0])?, make(CODE[1])?, make(CODE[2])?, make(CODE[3])?])
         };
-        let structures = Field::new(device, mapper, SPAN, true)?;
+        let (structures, apart) = super::numbers::apart(SPAN, |_| Field::new(device, mapper, SPAN, true), |f| f.va)?;
+        let counts = Counts::default();
+        let apart = match apart {
+            Ok(apart) => Some(apart),
+            Err(tries) => {
+                tracing::error!("PC renderer: the structures' addresses could not be kept apart from the game's in {tries} tries: a structure of a file may be missing from rays");
+                counts.shared_numbers.store(1, Relaxed);
+                None
+            }
+        };
         let pool = Field::new(device, mapper, POOL, false)?;
         let places = Mapped::new(device, SPAN / ALIGN * 4)?;
         // SAFETY: the whole mapping, which is ours.
@@ -616,7 +630,8 @@ impl Rays {
             frame: AtomicU64::new(0),
             old: Mutex::default(),
             past: Mutex::default(),
-            counts: Counts::default(),
+            counts,
+            _apart: apart,
         })
     }
 
@@ -998,7 +1013,7 @@ impl Rays {
              {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; of the reads recorded before \
              a build of theirs went out, {} found it built by the title's order, {} had nothing in front of them (the empty one cloned in first), \
              {} got the empty one in its place, {} found no empty one cloned in, {} found too little kept beside it; {} made smaller that were not \
-             built for it copied whole; {} builds the card did not get as asked, {} without room for their triangles beside them",
+             built for it copied whole; {} builds the card did not get as asked, {} without room for their triangles beside them; addresses {}",
             n(&c.built),
             n(&c.of_files),
             n(&c.anew),
@@ -1027,6 +1042,7 @@ impl Rays {
             n(&c.cloned),
             n(&c.not_built),
             n(&c.unkept),
+            if n(&c.shared_numbers) == 0 { "kept apart from the game's" } else { "shared with the game's" },
         )
     }
 }

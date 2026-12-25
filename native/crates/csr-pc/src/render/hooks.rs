@@ -934,6 +934,7 @@ extern "system" fn frame_ends() -> u64 {
         });
         s.r.frame();
         super::frames::ends(s.r.counts.draws.load(Relaxed));
+        super::awake::frame(&s.r.device, s.r.counts.draws.load(Relaxed));
         s.r.views.settle();
         // SAFETY: the engine's image, with its pool, and records it gave back.
         unsafe {

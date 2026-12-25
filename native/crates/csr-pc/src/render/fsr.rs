@@ -233,6 +233,8 @@ fn effects_beside(folder: &Path) {
 /// Loads the library of `folder` and asks it what it has for this card.
 fn prepare(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
     effects_beside(folder);
+    // (AMD's denoiser, on an RX 9000 only: `super::rayregen`.)
+    super::rayregen::preload(folder);
     let (fsr, path) = loaded(&folder.join(LIBRARY))?;
     let versions = versions(&fsr, device);
     if versions.is_empty() {
@@ -241,6 +243,7 @@ fn prepare(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
     let _ = FSR.set(fsr);
     // (Before the first context: the network of FSR 4 that is asked for, `LARP_FSR4_MODEL`; `auto` leaves AMD's choice.)
     super::fsr4_models::apply();
+    super::rayregen::probe(device);
     Ok(format!("{}; versions: {}", path.display(), versions.join(", ")))
 }
 
@@ -277,7 +280,7 @@ fn loaded(file: &Path) -> Result<(Library, PathBuf), String> {
 /// (`upscaler = dittosr`); its own context answers no version question, so none is asked.
 static DITTO: OnceLock<Result<Library, String>> = OnceLock::new();
 
-fn ditto() -> Option<&'static Library> {
+pub(super) fn ditto() -> Option<&'static Library> {
     DITTO
         .get_or_init(|| {
             let folder = std::env::var_os("LARP_DITTOSR_PATH")
@@ -295,6 +298,7 @@ fn ditto() -> Option<&'static Library> {
             });
             if let Err(why) = &made {
                 tracing::warn!("DittoSR: not to be had, the engine's own upscaler instead: {why}");
+                super::upscaler::missing(super::upscaler::Who::Ditto, why);
             }
             made
         })
@@ -354,6 +358,7 @@ pub(super) fn install(device: &ID3D12Device) {
     let own = OWN.load(Relaxed) && named.is_none();
     let Some(mut folder) = named.or_else(beside).filter(|f| f.join(LIBRARY).is_file()) else {
         tracing::info!("FSR: not to be had: there is no {LIBRARY} in the folder fsr beside the program, or in LARP_FSR_PATH / HUSTLER_FSR_PATH");
+        super::upscaler::missing(super::upscaler::Who::Fsr, &format!("there is no {LIBRARY} in the folder fsr beside the program"));
         return;
     };
     if own {
@@ -371,7 +376,10 @@ pub(super) fn install(device: &ID3D12Device) {
             tracing::info!("FSR: ready ({what})");
             super::fsrfg::found(device);
         }
-        Err(why) => tracing::warn!("FSR: not to be had: {why}"),
+        Err(why) => {
+            tracing::warn!("FSR: not to be had: {why}");
+            super::upscaler::missing(super::upscaler::Who::Fsr, &why);
+        }
     }
 }
 
@@ -459,6 +467,11 @@ impl Context {
         let named = unsafe { (fsr.query)(&mut context.0, &mut provider.header) } == 0;
         tracing::info!("FSR: made for at most {:?} to {:?}, marks {:#x}: {}", engine.most, engine.output, engine.flags, text(if named { provider.name } else { std::ptr::null() }));
         Ok(context)
+    }
+
+    /// Whether it is of AMD's library (not DittoSR's).
+    pub(super) fn is_amd(&self) -> bool {
+        FSR.get().is_some_and(|fsr| std::ptr::eq(fsr, self.1))
     }
 
     /// The engine's question, if the library answers those.

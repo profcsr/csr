@@ -348,6 +348,96 @@ fn shadow_classify_fix() -> bool {
     })
 }
 
+/// `LARP_REFLECTION_FULL_RES` (on unless `0`, `off` or `false`): the reflections' temporal resolves
+/// and spatial filters made right for reflections traced at the screen's resolution
+/// (`global_illumination_quality` ultra, which no console runs): dark lines every 8 render pixels
+/// on every reflective surface (the resolves' LDS cache of texels holds 8 x 8 where a group reads
+/// 12 x 12) and the right and lower halves of the screen never filtered (the filters run a
+/// quarter of their tiles), so their reflections stay stale. The rules and where they come from:
+/// [`REFLECTIONS`] (`by_hash/reflections.rs`), the LDS they take: [`LDS_BYTES`]. At the console's
+/// half resolution each runs the title's code (the tests in `by_hash/reflection_tests.rs`), so
+/// on by default; `=0` gives the title's code back at Ultra too (keyed per program).
+const REFLECTIONS: &[Code] = include!("by_hash/reflections.rs");
+
+/// `LARP_WATER_FULL_RES` (on unless `0`, `off` or `false`): the water reflections' second temporal
+/// resolve made right for reflections traced at the screen's resolution: four groups a tile, the
+/// history candidates whole, each pixel stored once. The rules and where they come from:
+/// [`WATER_RESOLVE`] (`by_hash/water_resolve.rs`). The title's dispatch at full resolution reads
+/// a record it leaves empty: the renderer runs it from the full-size one (`csr-pc`
+/// `render/water_record.rs`, `LARP_WATER_FULL_RECORD`). At half resolution the title's code.
+const WATER_RESOLVE: &[Code] = include!("by_hash/water_resolve.rs");
+
+/// `LARP_SHADOW_ATLAS_LAYOUT` (off unless `1`, `on`, `true` or `yes`; changes the picture at a setting
+/// above the console's, so an option): the local RT shadows' atlas in one layout for all its nine
+/// programs. At `rt_local_shadows` medium and above the constant-cost path writes 8x8 tiles of bytes
+/// as `min(class, 3) << 6 | round(63 sqrt(v))` and reads them back so, while the tiled lighting reads
+/// a byte as a plain visibility, byte / 255: a fully shadowed pixel (class 3, value 0: 0xC0) is lit
+/// at 192/255, and only the 16x16 blocks whose table entry is 0 stay dark (issue #2806 there). With
+/// the switch every writer and reader of the atlas takes `round(63 sqrt(v)) << 2 | min(class, 3)`,
+/// which the lighting reads to within 3/255 of sqrt(v): the two translated writers that store the
+/// value alone by [`SHADOW_ATLAS`] (`by_hash/shadow_atlas.rs`), the seven others by the lowering
+/// ([`SHADOW_ATLAS_LAYOUT`], `lower::Lower::shadow_atlas_read` and `shadow_atlas_write`). All nine
+/// or none: one switch for both. From larp-more-better v0.8.1 by REA (`by_hash.rs`
+/// `SHADOW_ATLAS_LAYOUT`, `lower.rs` `shadow_atlas_read_kind` / `shadow_atlas_write_match`) and
+/// tequila, after Vodka by skuza (all GPL-3.0-or-later), where the seven were replacement shaders.
+const SHADOW_ATLAS: &[Code] = include!("by_hash/shadow_atlas.rs");
+
+/// The seven programs of [`SHADOW_ATLAS`]'s path whose atlas stores and reads the lowering rewrites
+/// (`Lowering::shadow_atlas`), by hash. Found, by larp-more-better and Vodka, by the instructions
+/// the layout is made of in every compute program the title built at that setting: the store
+/// `v_fma_f32 x, 63.0, sqrt, 0.5` / `v_cvt_u32_f32` / `v_lshl_or_b32 d, class, 6, x` and the read
+/// `v_and_b32 v, 63, b` / `v_bfe_u32 c, b, 6, 2` (`tests/shadow_atlas_on.rs` counts them in each).
+const SHADOW_ATLAS_LAYOUT: &[u64] = &[
+    0x002e_93a6_cc2a_a355, // local light shadow trace, 1/2 rate
+    0x07c9_3bfb_77fe_cebb, // local light shadow trace, packed
+    0x0e64_f14f_ae06_0d04, // local light shadow trace, 1/4 rate
+    0x96cc_b14e_f981_fd85, // local light shadow trace, 1/8 rate
+    0xdbdb_f362_9872_7135, // local light shadow trace, full rate
+    0xb1eb_5db3_61c1_0621, // CS_DenoiseShadowMaskPoissonDisc
+    0xc078_2359_1d4c_66c0, // CS_DenoiseShadowMaskPoissonDiscPacked
+];
+
+fn shadow_atlas_layout() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_SHADOW_ATLAS_LAYOUT")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// `true` unless the switch is `0`, `off` or `false`.
+fn on_unless_off(name: &str) -> bool {
+    !std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+fn reflections_full_res() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_unless_off("LARP_REFLECTION_FULL_RES"))
+}
+
+fn water_full_res() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_unless_off("LARP_WATER_FULL_RES"))
+}
+
+/// Group memory a program's replaced code takes beyond what its header allocates, keyed by the
+/// same (length, FNV-1a) as [`Code`]: (length, FNV-1a, bytes). With [`REFLECTIONS`] alone: off
+/// with it.
+const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
+
+fn lds_rule(len: usize, fnv: u64) -> Option<u32> {
+    LDS_BYTES.iter().find(|e| e.0 == len && e.1 == fnv).filter(|_| reflections_full_res()).map(|e| e.2)
+}
+
+/// The group memory of a compute program in bytes: its header's (`cs`), or [`LDS_BYTES`]'s for
+/// code whose replacement keeps more there. `code`: the program's GFX10 code as stored.
+pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
+    if !LDS_BYTES.iter().any(|e| e.0 == code.len()) {
+        return cs.lds_bytes();
+    }
+    lds_rule(code.len(), code_key(code)).map_or_else(|| cs.lds_bytes(), |bytes| bytes.max(cs.lds_bytes()))
+}
+
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
@@ -357,6 +447,9 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
         .chain(HAZE_TIGHT_HISTORY.iter().filter(|_| haze_tight_history()))
         .chain(RT_SHADOW_DENOISE.iter().filter(|_| rt_shadow_denoise_fix()))
         .chain(SHADOW_CLASSIFY.iter().filter(|_| shadow_classify_fix()))
+        .chain(REFLECTIONS.iter().filter(|_| reflections_full_res()))
+        .chain(WATER_RESOLVE.iter().filter(|_| water_full_res()))
+        .chain(SHADOW_ATLAS.iter().filter(|_| shadow_atlas_layout()))
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
 }
@@ -476,6 +569,81 @@ pub(super) fn enter_hash(hash: u64) -> EnteredHash {
 /// The hash of the program being emitted on this thread; 0 outside [`enter_hash`].
 pub(super) fn current_hash() -> u64 {
     HASH.get()
+}
+
+/// `LARP_WATER_UNWRITTEN` (off unless `1`, `on`, `true` or `yes`; a picture option, the title's
+/// code lacks the check): CS_TemporalResolve2_Water's two five-tap fallback searches test the ray
+/// ID's invalid bit (29, which the no-ray sentinel also sets) before they take a neighbour's
+/// reflected light, as the centre tap and all 85 guided neighbours do (their first `v_and_b32` at
+/// +0x5f8). A ray that missed leaves its texel unwritten, which near water at night can be bright:
+/// fringes along the shore. Check against console footage before it could be a default. From
+/// vodka (TibixDev, larp-amd PR #720, d13781ef; vodka 0.7.1), GPL-3.0-or-later; the lowering is
+/// `Lower::water_ray_valid`. Keyed for this one program only ([`rules_for`]), and in the pack's
+/// key ([`crate::SWITCHES`]).
+/// With `LARP_WATER_FULL_RES` ([`WATER_RESOLVE`]'s words, in place) the fallback loads stay where
+/// they are: none of those words is one of them, so both apply to the program.
+const WATER_RESOLVE_HASH: u64 = 0x9a33_a94e_2820_9a2f;
+/// The fallback taps' radiance loads, byte offsets in [`WATER_RESOLVE_HASH`]'s code.
+const WATER_FALLBACK_LOADS: &[usize] = &[
+    0x12244, 0x12294, 0x122d0, 0x12314, 0x1236c, // the first search
+    0x1246c, 0x124bc, 0x124f8, 0x1253c, 0x12594, // the second
+];
+/// (root table slot, dword in the table), as [`super::lower`]'s `table_place` gives them: the
+/// reflected light's texture and the ray ID's.
+const WATER_RADIANCE: (u8, u32) = (1, 13 * 8);
+const WATER_RAY_ID: (u8, u32) = (1, 6 * 8);
+/// The ray ID's invalid bit.
+pub(super) const WATER_REJECT_BIT: u32 = 1 << 29;
+
+fn water_unwritten() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_WATER_UNWRITTEN")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// Whether a load of the table place `place` in program `hash` reads the ray ID (with the switch).
+pub(super) fn water_ray_load(hash: u64, place: Option<(u8, u32)>) -> bool {
+    water_unwritten() && hash == WATER_RESOLVE_HASH && place == Some(WATER_RAY_ID)
+}
+
+/// Whether the load at `offset` of program `hash` is a fallback tap's (with the switch).
+pub(super) fn water_fallback_load(hash: u64, offset: usize) -> bool {
+    water_unwritten() && is_water_fallback_load(hash, offset)
+}
+
+fn is_water_fallback_load(hash: u64, offset: usize) -> bool {
+    hash == WATER_RESOLVE_HASH && WATER_FALLBACK_LOADS.contains(&offset)
+}
+
+/// The ray ID's place, if the light is read from its own place and the same table holds the ray
+/// ID's texture view.
+pub(super) fn water_ray_view(
+    radiance: Option<(u8, u32)>,
+    user_data: u8,
+    used: &[crate::native::UsedResource],
+) -> Option<(u8, u32)> {
+    use crate::native::{ResourceType, RootType};
+    (radiance == Some(WATER_RADIANCE)
+        && used.iter().any(|u| {
+            u.root == RootType::Table
+                && u.kind == ResourceType::Srv
+                && u.user_data == user_data
+                && (u.slot, u.table_offset_dwords) == WATER_RAY_ID
+                && u.dwords == 8
+        }))
+    .then_some(WATER_RAY_ID)
+}
+
+/// What [`rules_for`] takes of [`WATER_RESOLVE_HASH`]'s check.
+fn feed_water_fallback(f: &mut Feed) {
+    f.u32(WATER_REJECT_BIT);
+    for (slot, dword) in [WATER_RADIANCE, WATER_RAY_ID] {
+        f.u8(slot);
+        f.u32(dword);
+    }
+    f.list(WATER_FALLBACK_LOADS, |f, &offset| f.usize(offset));
 }
 
 /// What is done differently for a program.
@@ -771,6 +939,9 @@ pub(super) struct Lowering {
     pub loop_limit: Option<u32>,
     /// [`CUBE_ARRAYS`]: the byte offset of the sample that reads a cube array.
     pub cube_array_sample: Option<usize>,
+    /// [`SHADOW_ATLAS_LAYOUT`], with `LARP_SHADOW_ATLAS_LAYOUT`: the atlas's stores and reads in the
+    /// layout `value << 2 | class`.
+    pub shadow_atlas: bool,
 }
 
 /// The lowering details of the program in `c`.
@@ -816,6 +987,7 @@ fn lowering_of(h: u64) -> Lowering {
         uint_srv: UINT_CASCADES.contains(&h).then_some((4, 40)),
         loop_limit: CONSOLE_BOUNDED_LOOPS.iter().find(|e| e.0 == h).map(|e| e.1),
         cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h && cube_arrays_on()).map(|e| e.1),
+        shadow_atlas: SHADOW_ATLAS_LAYOUT.contains(&h) && shadow_atlas_layout(),
     }
 }
 
@@ -838,6 +1010,7 @@ thread_local! {
             uint_srv: None,
             loop_limit: None,
             cube_array_sample: None,
+            shadow_atlas: false,
         }) };
 }
 
@@ -1165,6 +1338,13 @@ fn rules_digest_with_scoped(
         f.bool(*every_host);
         any = true;
     }
+    // [`LDS_BYTES`], by the same code (only for the programs it names, so every other key stays
+    // as it was)
+    if let Some(bytes) = program.and_then(|p| lds_rule(p.code.len(), code_key(&p.code))) {
+        push_tag!(20);
+        f.u32(bytes);
+        any = true;
+    }
     // `LARP_GI_DISOCCLUSION_FIX` ([`super::gi_fill`]): the code it adds, only when on and for
     // its one program, so that every other key (and this one, off) stays as it was
     if let Some(words) = program.and_then(|p| super::gi_fill::key_words(&p.code)) {
@@ -1203,7 +1383,7 @@ fn rules_digest_with_scoped(
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
             bounded_scalar_reads, rounded_points, local_wave_body, uint_buffer, uint_srv, loop_limit,
-            cube_array_sample,
+            cube_array_sample, shadow_atlas,
         } = l;
         push_tag!(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -1254,10 +1434,21 @@ fn rules_digest_with_scoped(
             f.u64(14);
             f.usize(offset);
         }
+        // (fed only when on, so the keys of the programs listed before it stay as they were)
+        if shadow_atlas {
+            f.u64(15);
+        }
         any = true;
     }
     if idle_lds_reads_of(h) {
         push_tag!(5);
+        any = true;
+    }
+    // `LARP_WATER_UNWRITTEN`: only when on and for its one program, so every other key (and this
+    // one, off) stays as it was
+    if water_unwritten() && h == WATER_RESOLVE_HASH {
+        push_tag!(31);
+        feed_water_fallback(&mut f);
         any = true;
     }
     if stripped_gone_of(h) {
@@ -1331,6 +1522,12 @@ fn rules_digest_with_scoped(
     if features.backward_branch || has_site {
         push_tag!(17);
         f.bytes(scoped_counted);
+        any = true;
+    }
+    // `LARP_ROAD_NORMAL_GRADIENTS` ([`super::bitcode::opt::road_on`]): only when on and for its one program, so that every other key (and
+    // this one, off) stays as it was
+    if h == super::bitcode::opt::ROAD_MATERIAL && super::bitcode::opt::road_on() {
+        push_tag!(20);
         any = true;
     }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
@@ -1452,6 +1649,66 @@ mod sun_tile_tests {
                     assert_eq!(packed & 2, all & 2);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod water_unwritten_tests {
+    use super::*;
+    use crate::native::{ResourceType, RootType, UsedResource};
+
+    #[test]
+    fn only_the_two_five_tap_searches_are_checked() {
+        for base in [0x12244, 0x1246c] {
+            for delta in [0, 0x50, 0x8c, 0xd0, 0x128] {
+                assert!(is_water_fallback_load(0x9a33_a94e_2820_9a2f, base + delta));
+                assert!(!is_water_fallback_load(WATER_RESOLVE_HASH ^ 1, base + delta));
+            }
+        }
+        // A depth-guided tap and the history input are the title's.
+        assert!(!is_water_fallback_load(WATER_RESOLVE_HASH, 0x112bc));
+        assert!(!is_water_fallback_load(WATER_RESOLVE_HASH, 0x127b8));
+        // Off (unset in tests): nothing.
+        assert!(!water_fallback_load(WATER_RESOLVE_HASH, 0x12244));
+        assert!(!water_ray_load(WATER_RESOLVE_HASH, Some(WATER_RAY_ID)));
+    }
+
+    #[test]
+    fn the_full_resolution_words_leave_the_fallback_loads_where_they_are() {
+        // `LARP_WATER_FULL_RES`'s words replace `from..to` in place (padded with `s_nop`, the
+        // code's length kept), and none of an instruction the check looks for (each load 8 bytes).
+        for rule in WATER_RESOLVE {
+            assert!(4 * rule.words.len() <= rule.to - rule.from, "in place");
+            for &load in WATER_FALLBACK_LOADS {
+                assert!(load + 8 <= rule.from || load >= rule.to, "{load:#x} in {:#x}..{:#x}", rule.from, rule.to);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ray_id_needs_its_view_in_the_lights_table() {
+        let id = UsedResource {
+            kind: ResourceType::Srv,
+            root: RootType::Table,
+            table_offset_dwords: 48,
+            lower_bound: 6,
+            stride: 0,
+            dwords: 8,
+            user_data: 3,
+            slot: 1,
+        };
+        assert_eq!(water_ray_view(Some(WATER_RADIANCE), 3, &[id]), Some(WATER_RAY_ID));
+        assert_eq!(water_ray_view(Some(WATER_RAY_ID), 3, &[id]), None, "the light's own place");
+        assert_eq!(water_ray_view(None, 3, &[id]), None);
+        assert_eq!(water_ray_view(Some(WATER_RADIANCE), 4, &[id]), None, "another table");
+        for other in [
+            UsedResource { kind: ResourceType::Uav, ..id },
+            UsedResource { root: RootType::Constants, ..id },
+            UsedResource { table_offset_dwords: 56, ..id },
+            UsedResource { dwords: 4, ..id },
+        ] {
+            assert_eq!(water_ray_view(Some(WATER_RADIANCE), 3, &[other]), None);
         }
     }
 }
@@ -2238,6 +2495,73 @@ mod shadow_classify_tests {
     fn off_by_default() {
         if std::env::var_os("LARP_SHADOW_CLASSIFY_FIX").is_none() {
             assert!(!super::shadow_classify_fix());
+        }
+    }
+}
+
+#[cfg(test)]
+mod full_res_tests {
+    use super::{CODE, HAZE_TIGHT_HISTORY, LDS_BYTES, REFLECTIONS, RT_SHADOW_DENOISE, SHADOW_CLASSIFY, SUN_TILE_PACK, WATER_RESOLVE};
+
+    /// The larger group memory goes with the rules that keep more there, for those programs alone,
+    /// and never below what a header allocates. (The rules themselves: `tests/reflections_full_res.rs`.)
+    #[test]
+    fn larger_group_memory_goes_with_the_reflection_rules() {
+        let header = crate::native::ComputeIo { rsrc2: 3 << 15, threads: [8, 8, 1] };
+        for &(len, fnv, bytes) in LDS_BYTES {
+            assert!(REFLECTIONS.iter().any(|r| r.len == len && r.fnv == fnv && r.every_host));
+            if std::env::var_os("LARP_REFLECTION_FULL_RES").is_none() {
+                assert_eq!(super::lds_rule(len, fnv), Some(bytes));
+            }
+            assert_eq!(super::lds_rule(len, fnv ^ 1), None);
+            assert!(bytes > header.lds_bytes());
+        }
+        // code of no listed program keeps its header's
+        for len in [0, 6272, 8512] {
+            assert_eq!(super::lds_bytes(&vec![0; len], &header), 1536);
+        }
+    }
+
+    /// No other table has rules for these programs, and the two tables none in common.
+    #[test]
+    fn no_other_rule_has_these_programs() {
+        for r in REFLECTIONS.iter().chain(WATER_RESOLVE) {
+            assert!(!CODE.iter().chain(SUN_TILE_PACK).chain(HAZE_TIGHT_HISTORY).chain(RT_SHADOW_DENOISE).chain(SHADOW_CLASSIFY).any(|o| o.len == r.len && o.fnv == r.fnv));
+        }
+        for r in WATER_RESOLVE {
+            assert!(!REFLECTIONS.iter().any(|o| o.len == r.len && o.fnv == r.fnv));
+        }
+    }
+
+    /// On unless asked off.
+    #[test]
+    fn on_by_default() {
+        if std::env::var_os("LARP_REFLECTION_FULL_RES").is_none() {
+            assert!(super::reflections_full_res());
+        }
+        if std::env::var_os("LARP_WATER_FULL_RES").is_none() {
+            assert!(super::water_full_res());
+        }
+    }
+
+    /// The atlas's layout is off unless asked: then no program has its rules or its lowering, and
+    /// its two lists name nine programs apart, none another table's.
+    #[test]
+    fn the_shadow_atlas_is_off_by_default_and_nine_programs_apart() {
+        use super::{SHADOW_ATLAS, SHADOW_ATLAS_LAYOUT};
+        if std::env::var_os("LARP_SHADOW_ATLAS_LAYOUT").is_none() {
+            assert!(!super::shadow_atlas_layout());
+            for &h in SHADOW_ATLAS_LAYOUT {
+                assert!(!super::lowering_of(h).shadow_atlas);
+            }
+        }
+        assert_eq!(SHADOW_ATLAS_LAYOUT.len(), 7);
+        let mut written: Vec<(usize, u64)> = SHADOW_ATLAS.iter().map(|r| (r.len, r.fnv)).collect();
+        written.dedup();
+        assert_eq!(written.len(), 2);
+        for r in SHADOW_ATLAS {
+            assert!(r.every_host && r.from < r.to && r.to <= r.len && r.words.len() * 4 <= r.to - r.from);
+            assert!(!CODE.iter().chain(SUN_TILE_PACK).chain(HAZE_TIGHT_HISTORY).chain(RT_SHADOW_DENOISE).chain(SHADOW_CLASSIFY).chain(REFLECTIONS).chain(WATER_RESOLVE).any(|o| o.len == r.len && o.fnv == r.fnv));
         }
     }
 }

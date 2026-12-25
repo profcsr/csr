@@ -106,11 +106,15 @@ pub(crate) fn has_group_base(plan: &Plan) -> bool {
 }
 
 /// The programs whose indirect dispatches ask more than 65,535 groups in x, by hash, in order (ours: larp-gpu `indirect.rs` OVER, from
-/// readbacks of the title's records; most only at large sizes: the trail map and the sprite atlas at any).
-pub(crate) const OVER: [u64; 20] = [
+/// readbacks of the title's records; most only at large sizes: the trail map and the sprite atlas at any). The three TemporalResolve1
+/// programs and the water's second resolve ask so many with the reflections traced at full size (the pack's rules `LARP_REFLECTION_FULL_RES`
+/// and `LARP_WATER_FULL_RES`): from tequila (recompdev/tequila main d2f9bf172d, `crates/larp-gpu/src/indirect.rs`, after NEAT v0.2.0
+/// 0b50429 + f4a371c, GPL-3.0-or-later).
+pub(crate) const OVER: [u64; 24] = [
     0x0b66_319d_2ec8_ee68, // Primary_GenerateShaderBins: 72,480 at 2160p
     0x0ea6_fac3_8d09_6770, // DenoiseShadowMaskLDSPacked: by content
     0x0f30_3afc_7d91_c03a, // TrailMapBlitBlurCombineFade_indirect: 65,536 at any size
+    0x0ffd_3b91_1e35_e7d0, // TemporalResolve1_Opaque_FrameStatistics: 129,600 at 2160p, reflections at full size
     0x1a90_e862_51be_0059, // IndirectApplyDiffusionInScattering: about 130,000 at native 2160p
     0x1f1f_bd86_759b_3da2, // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
     0x2561_af95_77c4_7289, // ptfx lightAtlas_Sprite: 65,536 at any size (no group base in this pack: told)
@@ -120,12 +124,15 @@ pub(crate) const OVER: [u64; 20] = [
     0x3499_2f2b_65a7_89a5, // TemporalResolve1_Alpha: 129,600 at 2160p
     0x4a1a_6cda_9de2_974b, // Primary_ShadeCopy: up to 88,704 at 2160p
     0x559d_9f01_84e1_5fe3, // TraceShadowRays_Checkerboard: by content
+    0x6547_aeee_f562_cc81, // TemporalResolve1_Opaque: 129,600 at 2160p, reflections at full size
     0x7188_3e40_620a_567a, // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
     0x731a_3917_1b56_8298, // IndirectApplyDiffusionInScattering_HeatHaze: as 1a90e862
     0x940c_2635_dc13_12f4, // FinalGather_1_1_1_0: 115,200 at 1440p
+    0x9a33_a94e_2820_9a2f, // TemporalResolve2_Water: 129,600 at 2160p, reflections at full size
     0xb968_8048_2a17_f632, // ProjDecalReduceClassification_Vectorized
     0xc418_3d3c_bee2_8e8e, // ProjDecalResolve_Vectorized
     0xcad2_edef_5ece_a3ba, // Transmission: 129,600 at 2160p
+    0xcdaa_46da_629c_a631, // TemporalResolve1_Water: 129,600 at 2160p, reflections at full size
     0xcfd8_3392_ec9a_e408, // Primary_GatherCopy: up to 88,416 at 2160p
     0xe4a9_f58e_3acf_cf7b, // ProjDecalResolve_Scalarized
 ];
@@ -318,7 +325,9 @@ impl Passes {
             let _ = scratch.SetName(w!("indirect arguments of ours"));
             // (Without memory of the card's the processor reads, the counters are kept where it cannot.)
             let mut cpu = std::ptr::null_mut();
-            let told = match buffer(device, D3D12_HEAP_TYPE_GPU_UPLOAD, 256) {
+            // (Of ordinary memory where the card's memory for the processor is, `cvv::SHARED`.)
+            let readable = if super::cvv::shared(device) { super::cvv::SHARED } else { D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() } };
+            let told = match buffer(device, readable, 256) {
                 Ok(told) if told.Map(0, None, Some(&mut cpu)).is_ok() => {
                     std::ptr::write_bytes(cpu.cast::<u8>(), 0, 256);
                     told
@@ -366,7 +375,7 @@ impl Drop for Passes {
 }
 
 /// A buffer shaders write that the processor reads in place.
-fn buffer(device: &ID3D12Device, heap: D3D12_HEAP_TYPE, bytes: u64) -> Result<ID3D12Resource, String> {
+fn buffer(device: &ID3D12Device, properties: D3D12_HEAP_PROPERTIES, bytes: u64) -> Result<ID3D12Resource, String> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: bytes,
@@ -378,7 +387,6 @@ fn buffer(device: &ID3D12Device, heap: D3D12_HEAP_TYPE, bytes: u64) -> Result<ID
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         ..Default::default()
     };
-    let properties = D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: a plain creation.
     unsafe { device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made) }

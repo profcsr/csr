@@ -155,6 +155,10 @@ pub const LMB_ALL: u8 = LMB_LEGACY | LMB_WHOLE | LMB_RCP;
 mod lanes;
 mod lmb_guards;
 mod packed;
+// `LARP_ROAD_NORMAL_GRADIENTS` (a picture option, off by default): the road material's normals read with the gradients of their join
+// (vodka 643a8c3c9f).
+mod road;
+pub(crate) use road::{ROAD_MATERIAL, road_on};
 // `LARP_WIDEN_32_GROUPS` (a launcher option, off by default): one-wave compute groups run as host
 // groups of two console groups (tequila 960efe5db8).
 mod widen;
@@ -757,6 +761,10 @@ impl Module {
         // Last: on the blocks as they are written (a join's size, which blocks are empty).
         if extra.edynu & EDYNU_TAILS != 0 {
             self.tails();
+        }
+        // After every pass that moves or merges a value, so that the gradients stay at the join they are made in.
+        if road_on() && passes & FOLD != 0 && crate::emit::by_hash::current_hash() == ROAD_MATERIAL {
+            self.road_normal_gradients();
         }
     }
 

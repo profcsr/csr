@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "csr-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "merged-names",
@@ -89,21 +89,21 @@ dependencies = [
 
 [[package]]
 name = "csr-deflate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "csr-formats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fast-bcpack",
 ]
 
 [[package]]
 name = "csr-game"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "csr-core",
  "csr-formats",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "csr-loader"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "csr-opus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
 ]
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "csr-pe"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "object",
  "thiserror",
@@ -202,6 +202,7 @@ dependencies = [
  "csr-loader",
  "csr-opus",
  "csr-pe",
+ "merged-cpu",
  "tracing",
  "windows",
  "windows-core",
@@ -209,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "csr-tracy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
@@ -324,7 +325,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "merged-cpu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "csr-core",
  "tracing",
@@ -333,15 +334,15 @@ dependencies = [
 
 [[package]]
 name = "merged-gates"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "merged-names"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "merged-system"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-core",
@@ -351,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "merged-title"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "csr-core",

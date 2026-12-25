@@ -9,6 +9,7 @@
 //! wins over it.
 mod controller;
 mod file;
+mod hdr_refresh;
 mod shape;
 
 pub use controller::{bind_pad, keep_macro};
@@ -144,7 +145,8 @@ fn environment(of: &Setting) -> Option<f64> {
     let name = of.env?;
     let text = std::env::var(name).ok()?;
     let value = meant(of, &text);
-    if value.is_none() {
+    // (`auto` leaves it to the file.)
+    if value.is_none() && !text.trim().eq_ignore_ascii_case("auto") {
         tracing::warn!("settings: {name}={text} is nothing {} can be; the file counts", of.key);
     }
     value
@@ -364,6 +366,7 @@ fn tell_ours(what: Ours, value: Option<f64>) {
         Ours::DarkTitle => crate::system::comfort::dark_title(value.filter(|&v| v < 2.0).map(|v| v != 0.0)),
         Ours::KeepAwake => crate::system::comfort::keep_awake(value != Some(0.0)),
         Ours::PauseIdle => crate::render::idle::set(Duration::from_secs(value.unwrap_or(0.0) as u64)),
+        Ours::BackgroundFps => crate::render::frames::set_background(value.map_or(0, |v| v as u32)),
         Ours::RecordSide => crate::system::hold_render_threads(value == Some(1.0)),
         Ours::SkipIntro => crate::system::skip_films(value.unwrap_or(0.0) as u8),
         Ours::SkipStart => csr_input::answer_start_screen(value == Some(1.0)),
@@ -373,13 +376,14 @@ fn tell_ours(what: Ours, value: Option<f64>) {
         Ours::PauseBars => crate::render::canvas::set_pause_bars(value != Some(0.0)),
         Ours::CutsceneBars => {
             // (Before the engine is there its code is not known yet: `install` asks again.)
-            crate::engine::cutscene_bars::show(value != Some(0.0));
+            crate::engine::cutscene_bars::show(bars_shown(value, output()));
         }
         Ours::XellTick => crate::render::xefg::set_xell_tick(value.map(|v| v >= 0.5)),
         Ours::LeftStickSensitivity => csr_input::sticks::set_sensitivity(csr_input::sticks::Stick::Left, value.unwrap_or(1.0)),
         Ours::RightStickSensitivity => csr_input::sticks::set_sensitivity(csr_input::sticks::Stick::Right, value.unwrap_or(1.0)),
         Ours::LeftStickCurve => csr_input::sticks::set_quadratic(csr_input::sticks::Stick::Left, value == Some(1.0)),
         Ours::RightStickCurve => csr_input::sticks::set_quadratic(csr_input::sticks::Stick::Right, value == Some(1.0)),
+        Ours::StickDeadZone => csr_input::sticks::set_dead_zone(value.unwrap_or(0.0)),
         // csr: the performance alerts (`crate::panels::csr::alerts`).
         Ours::PerfAlerts => crate::panels::csr::alerts::set_level(value),
         Ours::AlertMute(kind) => crate::panels::csr::alerts::set_muted(usize::from(kind), value),
@@ -391,9 +395,17 @@ fn tell_ours(what: Ours, value: Option<f64>) {
         Ours::DsSpeaker => csr_input::ds_speaker::set_enabled(value.map(|v| v >= 0.5)),
         Ours::DsSpeakerGain => csr_input::ds_speaker::set_gain_db(value),
         Ours::DsPoliceRadio => csr_input::ds_speaker::set_radio(value.map(|v| v >= 0.5)),
+        Ours::AchievementToasts => crate::achievements::set_toasts(value != Some(0.0)),
+        Ours::FsrRayRegen => crate::render::rayregen::ask(value == Some(1.0)),
         // csr: read by `merged_title::install` before the title runs.
         Ours::CullArea => merged_title::cull_area::set_row(value.map(|v| v >= 0.5)),
-        Ours::ScreenshotFolder | Ours::AspectRatio | Ours::Supersampling => {}
+        Ours::ViewFov(view) => engine::view_fov::set(usize::from(view), value.map(|v| v as f32)),
+        Ours::Timecycle(dial) => engine::timecycle::set(dial, value),
+        Ours::OptiScaler => crate::system::optiscaler::ask(value.map(|v| v >= 0.5)),
+        // (Read by `engine::small` before the title runs.)
+        Ours::FullReflections => {}
+        // (Read by `engine::weather::install` before the title runs.)
+        Ours::ScreenshotFolder | Ours::AspectRatio | Ours::Supersampling | Ours::WeatherFix => {}
     }
 }
 
@@ -409,6 +421,16 @@ pub fn screenshot_folder() -> &'static str {
 
 pub(crate) fn wanted(target: Target) -> Option<f64> {
     state().as_ref()?.opts.iter().find(|o| o.def.target == target)?.value()
+}
+
+/// Whether the bars in cutscenes are drawn for the row's `value` (2: only up to 16:9) and the picture's size, if chosen.
+fn bars_shown(value: Option<f64>, output: Option<(u32, u32)>) -> bool {
+    match value {
+        Some(0.0) => false,
+        // (Wider than 16:9 by more than 1%, so 16:10 and 16:9 are not.)
+        Some(2.0) => !output.is_some_and(|(w, h)| h > 0 && f64::from(w) / f64::from(h) > 16.0 / 9.0 * 1.01),
+        _ => true,
+    }
 }
 
 /// Whether one of the engine's effects of the screen stays.
@@ -622,6 +644,46 @@ impl Block {
     }
 }
 
+/// `LARP_ALLOW_TAA_OFF=1`: `taa = 0` counts while an upscaler of ours runs. Read once.
+fn taa_off_allowed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| csr_core::switch::on("LARP_ALLOW_TAA_OFF"))
+}
+
+/// `taa = 0` while an upscaler of ours makes the picture large (`ours`) would take away the jitter DLSS, FSR and XeSS need, and leave a broken
+/// picture: the engine's own value stays then, or 1 where that is 0 too, said once. `LARP_ALLOW_TAA_OFF=1` lets it count. From vodka v0.9.0
+/// (`LARP_ALLOW_TAA_OFF`, larp-more-better v0.8.0 b72e757d06), GPL-3.0-or-later.
+fn jitter_kept(value: Option<f64>, own: f64, ours: bool, allowed: bool) -> Option<f64> {
+    if value != Some(0.0) || !ours || allowed {
+        return value;
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::warn!("settings: taa = 0 is not taken while an upscaler of ours runs, which needs the engine's jitter (LARP_ALLOW_TAA_OFF=1 takes it)"));
+    Some(if own > 0.0 { own } else { 1.0 })
+}
+
+/// The engine's Ultra reflections (`reflection_quality` 3), the one level that traces a ray for every pixel each frame: below it the engine
+/// traces a part of them (Low 1/16 to 1/4, Medium 1/8 to 1/2, High 1/4 to all) and its own filters and history fill in the rest.
+const EVERY_PIXEL: f64 = 3.0;
+
+/// With raw reflections in place (`raw`: `LARP_RR_RAW`, [`merged_title::reflections::Set::Raw`]) those filters and that history are off, so
+/// below Ultra the pixels without a ray of their own would reach Ray Reconstruction with none: the engine keeps Ultra reflections for the run,
+/// whatever was chosen, said once. As vodka v0.9.2 (`larp-hle` settings.rs `block_value`: "the title traces unfiltered reflections at that
+/// level only"), GPL-3.0-or-later. Any other setting, or without raw reflections, is as it was.
+fn every_pixel_traced(key: &str, value: Option<f64>, raw: bool) -> Option<f64> {
+    if key != "reflection_quality" || !raw {
+        return value;
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::info!("settings: reflection_quality is ultra for the run: raw reflections (LARP_RR_RAW) need a ray for every pixel"));
+    Some(EVERY_PIXEL)
+}
+
+/// Whether raw reflections are in place for the run.
+fn raw_reflections() -> bool {
+    merged_title::reflections::placed() == Some(merged_title::reflections::Set::Raw)
+}
+
 /// What the option for how far things are drawn makes of the engine's own value of a field; none: it does not concern this one.
 fn at_distance(key: &str, own: f64, scale: f64) -> Option<f64> {
     Some(match key {
@@ -642,16 +704,31 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
     let first = s.output.is_none();
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
     let mut ours = Vec::new();
+    let floor = mip_floor_wanted(&s.opts);
     // SAFETY: by contract; the places of the fields are the table's.
     unsafe {
         for o in &mut s.opts {
             let Some(was) = block.has(o.def.target) else { continue };
             let own = *o.own.get_or_insert(was);
             let now = o.value().or_else(|| at_distance(o.def.key, own, scale?));
+            let now = if o.def.key == "taa" { jitter_kept(now, own, crate::render::upscaler::ours_wished(), taa_off_allowed()) } else { now };
+            if o.def.key == LOD_SCALE {
+                engine::lod_hold::want(now);
+            }
+            let now = match now {
+                None if o.def.key == "texture_level_bias" => mip_bias_floor(was, floor),
+                now => now,
+            };
+            let now = every_pixel_traced(o.def.key, now, raw_reflections());
             if let Some(v) = now {
                 block.takes(o.def.target, v);
                 ours.push(format!("{} = {} (it had {})", o.def.key, o.text(v), o.text(was)));
             }
+        }
+        if let Some(at) = black_level_at()
+            && let Some(to) = hdr_refresh::in_apply(block.get(at, Kind::U32) as u32)
+        {
+            block.put(at, Kind::U32, to.into());
         }
         // The size of the picture is settled once: the engine makes its pictures once.
         if let Some(o) = s.opts.iter().find(|o| o.def.at_launch()) {
@@ -720,6 +797,39 @@ static ASKED: AtomicUsize = AtomicUsize::new(0);
 /// So much memory of the card's may be in pictures the engine gave up for the change before when it hears of the next: a change may have it make
 /// all of them anew, and there is not room for many sets of them.
 const GIVEN_UP: u64 = 512 << 20;
+/// The title's own negative `texture_level_bias`, once seen ([`mip_bias_floor`]).
+static MIP_BIAS_OWN: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+
+/// `LARP_MIP_BIAS_FLOOR=1` (off by default) while one of our upscalers answers the title's (`upscaler` not off): the sharpness the title gives
+/// its textures by hand (`texture_level_bias`, -1.5 levels in its Series S preset, 0 in the Series X one), beside what its upscaler asks for, is
+/// held at 0. Made for the console's own upscaler, it can draw fine patterns too sharp for ours, as stripes and dots that change every frame.
+/// A value the player gave stays. From tequila v0.6.0 (e314476) via larp 155x (`larp-hle` settings.rs `mip_bias_step`, GPL-3.0-or-later).
+fn mip_floor_wanted(opts: &[Opt]) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var("LARP_MIP_BIAS_FLOOR").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")));
+    on && opts.iter().find(|o| o.def.target == Target::Upscaler).and_then(Opt::value).is_some_and(|v| v != 0.0)
+}
+
+/// With no value of the player's for `texture_level_bias`, whose block holds `was`: what to write, 0 while it is held, the title's own back
+/// once it is not.
+fn mip_bias_floor(was: f64, held: bool) -> Option<f64> {
+    let mut own = MIP_BIAS_OWN.lock().unwrap_or_else(|e| e.into_inner());
+    mip_bias_step(was, &mut own, held)
+}
+
+fn mip_bias_step(was: f64, own: &mut Option<f64>, held: bool) -> Option<f64> {
+    if was < 0.0 {
+        *own = Some(was);
+    }
+    match *own {
+        Some(_) if held && was != 0.0 => Some(0.0),
+        Some(title) if !held && was == 0.0 => Some(title),
+        _ => None,
+    }
+}
+
+/// The option whose value the title's scale is held at ([`engine::lod_hold`]).
+const LOD_SCALE: &str = "object_detail_distance";
 /// What the option for how far things are drawn changes ([`at_distance`]).
 const BY_DISTANCE: [&str; 3] = ["object_detail_distance", "grass_lod", "small_cull_threshold"];
 
@@ -736,6 +846,10 @@ unsafe fn changing(s: &mut State, block: Block) -> String {
         let key = o.def.key;
         let Some(own) = o.own.filter(|_| changed.contains(&key) || (farther && BY_DISTANCE.contains(&key))) else { continue };
         let v = o.value().or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
+        if key == LOD_SCALE {
+            // (Back to the title's own: nothing is held.)
+            engine::lod_hold::want(o.value().or_else(|| at_distance(key, own, scale?)));
+        }
         // SAFETY: by contract.
         unsafe { block.takes(o.def.target, v) };
         given.push(format!("{key} = {}", o.text(v)));
@@ -746,12 +860,19 @@ unsafe fn changing(s: &mut State, block: Block) -> String {
 /// The engine asks once a frame whether its settings want something done. What the player changed meanwhile goes to it then, the way its own menus
 /// would change it: a copy of what is current with the new values in it, given to its function for that. It makes them current when it is time.
 extern "system" fn asked(manager: usize) -> u64 {
+    engine::lod_hold::once();
     if CHANGED.load(Acquire)
         && crate::render::pictures_given_up() < GIVEN_UP
         && let Some(m) = engine::places().ok().and_then(|places| places.settings.as_ref())
     {
         // SAFETY: the engine's keeper of its settings, on the thread that looks after them.
         unsafe { hand_over(manager, m) };
+    }
+    if hdr_refresh::waits()
+        && let Some(m) = engine::places().ok().and_then(|places| places.settings.as_ref())
+    {
+        // SAFETY: as above.
+        unsafe { refresh_hdr(manager, m) };
     }
     // SAFETY: the engine's function, with its own argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(ASKED.load(Relaxed)) };
@@ -782,13 +903,51 @@ unsafe fn hand_over(manager: usize, m: &SettingsManager) {
     if given.is_empty() {
         return;
     }
+    // SAFETY: by contract; the block is a whole one.
+    let took = unsafe { give(manager, m, block) };
+    tracing::info!("settings: the engine {}: {given}", if took { "changes" } else { "has already" });
+}
+
+/// Gives the keeper a block to make current when it is time; whether it takes it (one that is as the current one brings no apply).
+///
+/// # Safety
+/// As for [`hand_over`]; `block` has [`BLOCK_SIZE`] bytes.
+unsafe fn give(manager: usize, m: &SettingsManager, block: *const u8) -> bool {
     // SAFETY: the function in the keeper's own table; it copies the block.
-    let took = unsafe {
+    unsafe {
         let table = (manager as *const usize).read();
         let take: extern "system" fn(usize, *const u8) -> u8 = std::mem::transmute(((table + m.set_slot) as *const usize).read());
         take(manager, block) & 1 != 0
-    };
-    tracing::info!("settings: the engine {}: {given}", if took { "changes" } else { "has already" });
+    }
+}
+
+/// Where the engine's settings have its HDR black level.
+fn black_level_at() -> Option<usize> {
+    SETTINGS.iter().find(|s| s.key == "hdr_black_level").and_then(|s| match s.target {
+        Target::Field { at, .. } => Some(at),
+        _ => None,
+    })
+}
+
+/// `LARP_HDR_REFRESH`'s step of the black level ([`hdr_refresh`]): a copy of the current block with it, given as the engine's menus would.
+///
+/// # Safety
+/// As for [`hand_over`].
+unsafe fn refresh_hdr(manager: usize, m: &SettingsManager) {
+    // SAFETY: by contract.
+    let waits = [m.pending_flag_at, m.restart_flag_at].iter().any(|at| unsafe { ((manager + at) as *const u8).read() } != 0);
+    let Some(at) = black_level_at().filter(|_| !waits) else { return };
+    let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+    let block = copy.as_mut_ptr().cast::<u8>();
+    // SAFETY: as many bytes on both sides; the copy is ours alone.
+    unsafe { std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE) };
+    // SAFETY: a field of the table in our copy.
+    let Some(to) = hdr_refresh::at_frame(|| unsafe { Block(block).get(at, Kind::U32) } as u32) else { return };
+    // SAFETY: as above; the block is a whole one.
+    unsafe {
+        Block(block).put(at, Kind::U32, to.into());
+        hdr_refresh::given(give(manager, m, block));
+    }
 }
 
 /// Puts [`applying`] before the engine's own function that makes settings current, and [`asked`] before the one that says whether there are new ones.
@@ -797,6 +956,7 @@ unsafe fn hand_over(manager: usize, m: &SettingsManager) {
 /// The program of this build is mapped at `base` and nothing of it runs yet; [`load`] was called.
 pub unsafe fn install(base: usize) -> Result<(), String> {
     let _ = BASE.set(base);
+    engine::lod_hold::install(base);
     let manager = engine::places()?.settings.as_ref().ok_or("the engine: its settings are not in the table for this build")?;
     let f = &manager.apply;
     // SAFETY: by contract; the bytes are compared.
@@ -818,7 +978,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
             csr_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original).map_err(|e| format!("settings: the engine's at +{:#x}: {e}", f.rva))?;
         }
     }
-    engine::cutscene_bars::show(wanted(Target::Ours(Ours::CutsceneBars)) != Some(0.0));
+    engine::cutscene_bars::show(bars_shown(wanted(Target::Ours(Ours::CutsceneBars)), output()));
     Ok(())
 }
 
@@ -828,6 +988,49 @@ mod tests {
 
     use super::*;
     use std::os::windows::fs::OpenOptionsExt as _;
+
+    #[test]
+    fn taa_off_keeps_the_jitter_of_an_upscaler_of_ours() {
+        assert_eq!(jitter_kept(Some(0.0), 1.0, true, false), Some(1.0));
+        assert_eq!(jitter_kept(Some(0.0), 2.0, true, false), Some(2.0), "the engine's own value");
+        assert_eq!(jitter_kept(Some(0.0), 0.0, true, false), Some(1.0));
+        assert_eq!(jitter_kept(Some(0.0), 1.0, false, false), Some(0.0), "the engine's own upscaler");
+        assert_eq!(jitter_kept(Some(0.0), 1.0, true, true), Some(0.0), "LARP_ALLOW_TAA_OFF");
+        assert_eq!([jitter_kept(Some(2.0), 1.0, true, false), jitter_kept(None, 0.0, true, false)], [Some(2.0), None]);
+    }
+
+    #[test]
+    fn the_titles_texture_bias_is_held_at_nought_under_our_upscalers_only() {
+        let mut own = None;
+        assert_eq!(mip_bias_step(0.0, &mut own, true), None, "nothing of the title's seen");
+        assert_eq!(mip_bias_step(-1.5, &mut own, true), Some(0.0));
+        assert_eq!(own, Some(-1.5));
+        assert_eq!(mip_bias_step(0.0, &mut own, true), None, "held already");
+        assert_eq!(mip_bias_step(0.0, &mut own, false), Some(-1.5), "the title's own back");
+        assert_eq!(mip_bias_step(-1.5, &mut own, false), None);
+    }
+
+    #[test]
+    fn the_bars_in_cutscenes_go_on_a_wider_picture_only_if_asked() {
+        let (wide, plain, tall) = (Some((3440, 1440)), Some((2560, 1440)), Some((1920, 1200)));
+        for output in [wide, plain, tall, None] {
+            assert!(bars_shown(None, output) && bars_shown(Some(1.0), output) && !bars_shown(Some(0.0), output));
+        }
+        assert!(!bars_shown(Some(2.0), wide));
+        assert!(bars_shown(Some(2.0), plain) && bars_shown(Some(2.0), tall) && bars_shown(Some(2.0), None));
+    }
+
+    #[test]
+    fn raw_reflections_keep_the_level_that_traces_every_pixel() {
+        for chosen in [None, Some(0.0), Some(1.0), Some(2.0), Some(3.0)] {
+            assert_eq!(every_pixel_traced("reflection_quality", chosen, true), Some(EVERY_PIXEL), "{chosen:?}");
+            assert_eq!(every_pixel_traced("reflection_quality", chosen, false), chosen, "without raw reflections, {chosen:?}");
+        }
+        assert_eq!(every_pixel_traced("shadow_quality", Some(1.0), true), Some(1.0));
+        assert_eq!(every_pixel_traced("shadow_quality", None, true), None);
+        // (The field the table names is the one written.)
+        assert!(SETTINGS.iter().any(|s| s.key == "reflection_quality" && s.choices.iter().any(|c| c.value == EVERY_PIXEL)));
+    }
 
     fn opts(text: &str) -> Vec<Opt> {
         let mut all = options(Path::new("settings.ini"), &file::File::parse(text));

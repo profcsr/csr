@@ -24,9 +24,18 @@ pub(crate) fn set(on: bool) {
     WANTED.store(on, Relaxed);
 }
 
-/// The engine asks. The first answer stays.
+/// The window refused HDR10 for its buffers: from then on the picture is an ordinary one, the window's buffers too, and an engine that asks
+/// again is told there is no HDR (after vodka v0.9.1 72eb4356 by man4red, via tequila 0.6.0 8857803, GPL-3.0-or-later).
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// What there is of HDR, once the window refused it or not.
+fn unless_refused(told: Option<[f32; 3]>, refused: bool) -> Option<[f32; 3]> {
+    told.filter(|_| !refused)
+}
+
+/// The engine asks. The first answer stays, unless the window refused HDR10 since.
 pub(crate) fn asked() -> Option<[f32; 3]> {
-    *TOLD.get_or_init(|| {
+    let first = *TOLD.get_or_init(|| {
         if !WANTED.load(Relaxed) {
             tracing::info!("HDR: off (the setting `hdr`)");
             return None;
@@ -42,15 +51,16 @@ pub(crate) fn asked() -> Option<[f32; 3]> {
                 None
             }
         }
-    })
+    });
+    unless_refused(first, REFUSED.load(Relaxed))
 }
 
 fn told() -> Option<[f32; 3]> {
-    TOLD.get().copied().flatten()
+    unless_refused(TOLD.get().copied().flatten(), REFUSED.load(Relaxed))
 }
 
 /// Whether the window shows it.
-pub(super) fn on() -> bool {
+pub(crate) fn on() -> bool {
     told().is_some()
 }
 
@@ -64,8 +74,10 @@ pub(super) fn dress(swap: &IDXGISwapChain3) -> f32 {
     let Some(range) = told() else { return 0.0 };
     // SAFETY: plain calls on the window's buffers; the description lives for the call.
     unsafe {
-        if let Err(e) = swap.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
-            tracing::warn!("HDR: the window does not take its colours: {e}; they will look wrong until `hdr` is off");
+        // (Asked twice: one passing refusal does not decide it for the run.)
+        if let Err(e) = swap.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020).or_else(|_| swap.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)) {
+            REFUSED.store(true, Relaxed);
+            tracing::warn!("HDR: the window refuses HDR10 ({e}): ordinary pictures from its next buffers on; restart the game to try HDR again");
             return 0.0;
         }
         let of = metadata(range);
@@ -214,6 +226,12 @@ mod tests {
     fn a_number_of_nits_is_kept_in_its_range() {
         let of = |text| nits(text, 80.0, 500.0);
         assert_eq!([None, Some("x"), Some(" 250 "), Some("20"), Some("9000")].map(of), [None, None, Some(250.0), Some(80.0), Some(500.0)]);
+    }
+
+    #[test]
+    fn a_refusal_of_the_window_leaves_an_ordinary_picture() {
+        let range = Some([0.001, 1000.0, 400.0]);
+        assert_eq!((unless_refused(range, false), unless_refused(range, true), unless_refused(None, false)), (range, None, None));
     }
 
     /// (Nothing in the tests turns it on.)

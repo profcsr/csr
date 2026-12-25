@@ -72,7 +72,7 @@ pub enum Target {
     /// The pictures frame generation makes to each of the title's frames
     /// (the classic layer's `dlssfg`): 0 none, 1 to 5.
     FrameGeneration,
-    /// What generates them (the classic layer's `dlssfg`): 1 DLSS, 2 FSR.
+    /// What generates them (the classic layer's `dlssfg`): 1 DLSS, 2 FSR, 3 XeSS, 4 MVFG, 5 DittoSR.
     FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
     /// for (the classic layer's `cardmem` `ask_texture_drop`): 0 to 2.
@@ -130,6 +130,8 @@ pub enum Ours {
     KeepAwake,
     /// Paused and untouched for so many seconds, the game goes at a few frames a second (0: never).
     PauseIdle,
+    /// The most frames a second while the game's window is not in front (0: as in front; larp's `background_fps`).
+    BackgroundFps,
     /// The title's render and recording threads stand as high as its job threads.
     RecordSide,
     /// Films before the world: 0 all play, 1 those that play once are left out, 2 the others as well.
@@ -154,11 +156,22 @@ pub enum Ours {
     PreloadWorkers,
     /// Where XeSS frame generation's latency library waits and is told of a frame: 0 at the present, 1 at the game tick (larp's `xell_tick`).
     XellTick,
+    /// The field of view of one of four views, horizontal degrees at 16:9 (larp's `fov_*`): third person on foot, in a vehicle, first
+    /// person on foot, in a vehicle.
+    ViewFov(u8),
+    /// One of the time of day's values for the picture (PegasusVI's dials), by its row's place: the console's unless chosen.
+    Timecycle(u8),
+    /// The player's OptiScaler (`optiscaler\dxgi.dll`) beside the program from the next start (larp's `optiscaler`): 0 off, 1 on; not chosen: as the folder has it.
+    OptiScaler,
+    /// Reflections traced on the full grid at every quality below the finest (vodka's `full_reflections`): 0 off, 1 on, at the next start.
+    FullReflections,
     /// How far a full push of a pad's stick reaches in play (1: as it comes), and whether small moves are eased (1: quadratic).
     LeftStickSensitivity,
     LeftStickCurve,
     RightStickSensitivity,
     RightStickCurve,
+    /// How far from its rest a pad's stick is read as at rest, in hundredths (0: the title's own only; larp's `dead_zone`).
+    StickDeadZone,
     /// How much the performance alerts say: 0 off, 1 important, 2 all (csr, larp's `perf_alerts`).
     PerfAlerts,
     /// A kind of performance alert shown (1) or muted (0), by its place in the alerts' list (larp's `alert_<kind>`).
@@ -179,6 +192,12 @@ pub enum Ours {
     DsPoliceRadio,
     /// csr: the near-detail area's far corners worked out in `f64` at the next start (`merged_title::cull_area`): 0 off, 1 on.
     CullArea,
+    /// A notice when an achievement unlocks (larp's `achievement_toasts`): 0 off, 1 on.
+    AchievementToasts,
+    /// The title's stuck weather put right at the next start (`csr-pc` `engine::weather`; larp's `weather_fix`): 0 off, 1 on.
+    WeatherFix,
+    /// AMD FSR Ray Regeneration before FSR, on an RX 9000 (`csr-pc` `render::rayregen`; larp's `fsr_ray_regen`): 0 off, 1 on.
+    FsrRayRegen,
 }
 
 impl Target {
@@ -195,7 +214,7 @@ impl Target {
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::RayReconstruction | Target::Fsr4Int8 => Some("off"),
-            Target::DlssPreset => Some("m, k at native"),
+            Target::DlssPreset => Some("by card"),
             Target::RrPreset => Some("auto"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
@@ -275,14 +294,20 @@ impl Ours {
             Ours::AspectRatio => "16:9",
             Ours::PreloadWorkers => "auto",
             Ours::XellTick => "at game tick",
+            Ours::ViewFov(_) => "game",
+            Ours::Timecycle(0) => "100%",
+            Ours::Timecycle(_) => "console",
+            Ours::OptiScaler => "as the folder has it",
+            Ours::FullReflections => "off",
             Ours::ScreenshotFolder => "csr",
             Ours::SpeakerVolume | Ours::LeftStickSensitivity | Ours::RightStickSensitivity => "100%",
             Ours::LeftStickCurve | Ours::RightStickCurve => "linear",
+            Ours::StickDeadZone => "off",
             Ours::PerfAlerts => "off",
-            Ours::AlertMute(_) | Ours::PhotoExport | Ours::DsSpeaker | Ours::DsPoliceRadio => "on",
+            Ours::AlertMute(_) | Ours::PhotoExport | Ours::DsSpeaker | Ours::DsPoliceRadio | Ours::AchievementToasts => "on",
             Ours::PhotoLocation => "screenshots",
             Ours::DsSpeakerGain => "0 dB",
-            Ours::Pace | Ours::PauseIdle | Ours::RecordSide | Ours::SkipIntro | Ours::SkipStart | Ours::Supersampling | Ours::Stretch | Ours::FsrFgSwapchain | Ours::AntiLag2 | Ours::CullArea => "off",
+            Ours::Pace | Ours::PauseIdle | Ours::BackgroundFps | Ours::RecordSide | Ours::SkipIntro | Ours::SkipStart | Ours::Supersampling | Ours::Stretch | Ours::FsrFgSwapchain | Ours::AntiLag2 | Ours::CullArea | Ours::WeatherFix | Ours::FsrRayRegen => "off",
         }
     }
 }
@@ -306,6 +331,8 @@ pub enum ScreenEffect {
     Overlay,
     /// The flares of the sun and of lamps in the lens.
     LensFlare,
+    /// The title's film grain (`postfx_noise`; larp's `film_grain`).
+    FilmGrain,
 }
 
 /// What an option of [`Target::Light`] is about.
@@ -325,6 +352,10 @@ pub enum Light {
     Passes,
     /// Dark parts of the finished picture are made lighter by so much, 0 to 0.3.
     ShadowLift,
+    /// So much of the picture's yellow cast is taken out, 0 to 1 (vodka's yellow-cast reduction).
+    YellowCast,
+    /// How strong the picture's colours are, 0 to 2 (1: as they are).
+    ColourStrength,
     /// Without rays: how much of the light estimated for walls and floors there is; the same light everywhere in its place, how bright; how much of
     /// it is in reflections; the most the air scatters of it, and how much of it mirrors show, as multiples. 0: none (of the air: no limit).
     Estimate,
@@ -342,7 +373,8 @@ impl Light {
             Light::RaysTriangles | Light::DistantShadows | Light::Water => "on",
             Light::RaysCompaction => "title",
             Light::Passes => "run",
-            Light::ShadowLift | Light::Neutral | Light::Reflections | Light::Estimate => "off",
+            Light::ShadowLift | Light::YellowCast | Light::Neutral | Light::Reflections | Light::Estimate => "off",
+            Light::ColourStrength => "100%",
             Light::Air | Light::Mirror => "1",
         }
     }
@@ -511,6 +543,11 @@ macro_rules! degrees {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// The four views' field of view, horizontal degrees at 16:9 (larp's).
+const FOV: &[Choice] = degrees![80, 85, 90, 95, 100, 105, 110, 115, 120];
+/// The time of day's rows: a part of the title's value, or a level above the console's.
+const TC_PART: &[Choice] = &[c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75)];
+const TC_LEVEL: &[Choice] = &[c("high", 1.0), c("ultra", 2.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -584,6 +621,13 @@ const DENSITY_SCALE: &[Choice] = &[
     c("150%", 1.50),
 ];
 
+/// The title's HDR levels, 0 to 100 by fives (50 its default).
+const HDR_LEVELS: &[Choice] = &[
+    c("0", 0.0), c("5", 5.0), c("10", 10.0), c("15", 15.0), c("20", 20.0), c("25", 25.0), c("30", 30.0), c("35", 35.0), c("40", 40.0),
+    c("45", 45.0), c("50", 50.0), c("55", 55.0), c("60", 60.0), c("65", 65.0), c("70", 70.0), c("75", 75.0), c("80", 80.0), c("85", 85.0),
+    c("90", 90.0), c("95", 95.0), c("100", 100.0),
+];
+
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
 }
@@ -630,11 +674,30 @@ pub const RENAMED_KEYS: &[(&str, &str)] = &[
     ("ped_prop_max_texture_quality", "people_props_texture_limit"),
     ("vehicle_max_texture_quality", "vehicle_texture_limit"),
     ("weapon_max_texture_quality", "weapon_texture_limit"),
+    // Our earlier larp's settings.ini (its own names for the same rows).
+    ("texture_bias", "mip_bias"),
+    ("lens_flares", "lens_flare"),
+    ("letterbox", "cutscene_bars"),
 ];
+
+/// Values an old key had that its current key says otherwise (old key, old value, current value). larp's `letterbox` on takes the bars away,
+/// csr's `cutscene_bars` on shows them.
+pub const RENAMED_VALUES: &[(&str, &str, &str)] =
+    &[("letterbox", "off", "on"), ("letterbox", "on", "off"), ("letterbox", "ultrawide", "16:9 only"), ("texture_bias", "+0.5", "0.5")];
 
 /// The current key of a renamed option's old key; none for any other key.
 pub fn renamed_key(key: &str) -> Option<&'static str> {
     RENAMED_KEYS.iter().find(|(old, _)| *old == key).map(|&(_, new)| new)
+}
+
+/// A line of the settings file as it is read: an old key's line under its current key, with its value as that key says it.
+pub fn renamed_line(line: &str, key: &str, value: &str) -> Option<String> {
+    let new = renamed_key(key)?;
+    let said = RENAMED_VALUES.iter().find(|(k, v, _)| *k == key && v.eq_ignore_ascii_case(value)).map(|&(_, _, now)| now);
+    Some(match said {
+        Some(now) => format!("{new} = {now}"),
+        None => line.replacen(key, new, 1),
+    })
 }
 
 /// Keys other programs that share the file keep there, which this one has nothing for: they stay as they are, and nobody is warned of them.
@@ -646,13 +709,12 @@ pub fn anothers_key(key: &str) -> bool {
         || key.starts_with("macro_")
 }
 
+/// Values of options that only such a program has something for, by key (none: every value of the larp line has an answer here).
+const ANOTHERS_VALUES: &[(&str, &[&str])] = &[];
+
 /// Values of options that only such a program has something for: here it is as if the option were at its default.
 pub fn anothers_value(key: &str, value: &str) -> bool {
-    let of: &[&str] = match key {
-        "frame_generator" => &["ditto"],
-        _ => &[],
-    };
-    of.iter().any(|v| v.eq_ignore_ascii_case(value))
+    ANOTHERS_VALUES.iter().filter(|(k, _)| *k == key).flat_map(|(_, of)| of.iter()).any(|v| v.eq_ignore_ascii_case(value))
 }
 
 /// Every option, in the order of the file and the menu. Left out of the
@@ -713,6 +775,31 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title queries HDR capability once at startup"),
         env: Some("HUSTLER_HDR"),
+    },
+    // The title's own HDR fields in its graphics part beside gamma (hdrBlackLevels, hdrIntensity of its settings.xml), taken at its settings
+    // manager's apply; untouched unless chosen. Offsets and the measured effect (HDR10 captures of one scene) from vodka v0.9.0 #1287 by
+    // somacoder (`larp-game/src/settings.rs`), GPL-3.0-or-later.
+    Setting {
+        key: "hdr_black_level",
+        page: Page::Picture,
+        label: "HDR black level",
+        about: "How dark the shadows get in HDR. Lower gives deeper blacks. The game's default is 50.",
+        // graphics.hdrBlackLevels: the darkest pixel about 0.21, 0.34 and 1.1 nits at 0, 50 and 100 (vodka's captures).
+        target: field(0x488, Kind::U32),
+        choices: HDR_LEVELS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_brightness",
+        page: Page::Picture,
+        label: "HDR brightness",
+        about: "Overall brightness of the picture in HDR. Highlights stay under the peak brightness. The game's default is 50.",
+        // graphics.hdrIntensity: the median about 9, 55 and 91 nits at 0, 50 and 100 (vodka's captures).
+        target: field(0x474, Kind::U32),
+        choices: HDR_LEVELS,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "frame_rate",
@@ -808,11 +895,22 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("HUSTLER_RR_PRESET"),
     },
+    // From larp (picks110 9c0acbbe0a, `More::FsrRayRegen`, GPL-3.0-or-later): AMD's denoiser before FSR (`csr-pc` `render::rayregen`), off
+    // by default (a picture change); `LARP_FSR_RAY_REGEN` goes first (`auto` leaves the row).
+    ours(
+        "fsr_ray_regen",
+        "Ray regeneration (AMD)",
+        "AMD's denoiser for ray-traced light and reflections, before FSR. Radeon RX 9000 with FSR upscaling and AMD's denoiser DLL only. Off by default.",
+        Ours::FsrRayRegen,
+        SWITCH,
+        When::Now,
+        Some("LARP_FSR_RAY_REGEN"),
+    ),
     Setting {
         key: "dlss_preset",
         page: Page::Picture,
         label: "DLSS model",
-        about: "The model DLSS works with. Default: M, and K at native size, where M costs more of the card's time.",
+        about: "The model DLSS works with. Default: K, and on RTX 40 and later M at Performance and L at Ultra Performance (RTX 20 and 30 compute those slowly).",
         target: Target::DlssPreset,
         choices: &[c("k", 11.0), c("j", 10.0), c("m", 13.0), c("l", 12.0)],
         when: When::Now,
@@ -906,9 +1004,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (RTX 40/50), AMD FSR (2x on any card; amd_fidelityfx_framegeneration_dx12.dll beside AMD's loader in the folder fsr; by our pacer, or by AMD's swap chain on AMD cards with the AMD swap chain row), Intel XeSS (2x; libxess_fg.dll and libxell.dll in the folder xess beside the program), or MVFG, ours from the title's motion vectors (2x to 6x on any card, no vendor library). Changes while the game runs: XeSS and AMD's swap chain remake the window's buffers half a second after the choice, one frame shown without generated pictures.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (RTX 40/50), AMD FSR (2x on any card; amd_fidelityfx_framegeneration_dx12.dll beside AMD's loader in the folder fsr; by our pacer, or by AMD's swap chain on AMD cards with the AMD swap chain row), Intel XeSS (2x; libxess_fg.dll and libxell.dll in the folder xess beside the program), MVFG, ours from the title's motion vectors (2x to 6x on any card, no vendor library), or DittoSR's (2x by our pacer; its amd_fidelityfx_dx12.dll in the folder dittosr with frame_gen=1 in its dittosr.ini). Changes while the game runs: XeSS and AMD's swap chain remake the window's buffers half a second after the choice, one frame shown without generated pictures.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("mvfg", 4.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("mvfg", 4.0), c("ditto", 5.0)],
         when: When::Now,
         env: Some("HUSTLER_FRAME_GENERATOR"),
     },
@@ -926,7 +1024,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_warp",
         page: Page::Picture,
         label: "NVIDIA Frame Warp",
-        about: "Right before each picture is shown, it is turned a little to where the mouse or the stick looks by then, so a turn shows sooner. Needs an RTX card and NVIDIA's nvngx_latewarp.dll (your own copy, in dlss\\ beside the program). With DLSS frame generation the generated pictures follow. The edges a turn brings in show a mirror of the picture's edge.",
+        about: "Right before each picture is shown, it is turned a little to where the mouse or the stick looks by then, so a turn shows sooner. Needs an RTX card and NVIDIA's nvngx_latewarp.dll (your own copy, in dlss\\ beside the program). With DLSS frame generation the generated pictures follow. The edges a turn brings in show a mirror of the picture's edge. On other cards (AMD too) or without that file, a program of our own turns the picture instead: about the camera's eye, and not with frame generation (LARP_FRAME_WARP_OWN).",
         target: Target::FrameWarp,
         choices: SWITCH,
         when: When::Now,
@@ -998,6 +1096,35 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
+    ours(
+        "optiscaler",
+        "OptiScaler",
+        "Your own OptiScaler (its dxgi.dll in the folder optiscaler beside the program) put beside the program for the next start, or taken away again; it then answers the FSR upscaler and FSR frame generation choices, and csr's own XeSS stays off. Only the file that is optiscaler\\dxgi.dll is ever moved; not chosen, nothing is. A third-party file: crashes and flicker were reported with it on Radeon cards.",
+        Ours::OptiScaler,
+        SWITCH,
+        When::Start("the program loads dxgi.dll before its first line"),
+        Some("LARP_OPTISCALER"),
+    ),
+    ours(
+        "full_reflections",
+        "Full-detail reflections",
+        "Reflections are traced on the full grid at every ray-tracing level, as only the highest has them: sharper reflections, more GPU time. Not the console's picture. Game build 1.0.2.1 only.",
+        Ours::FullReflections,
+        SWITCH,
+        When::Start("the quality table is set before the game runs"),
+        Some("LARP_FULL_REFLECTIONS"),
+    ),
+    ours("fov_third_on_foot", "FOV: third person, on foot", "Width of the view behind the character on foot, horizontal degrees at 16:9. Default: the title's own. Game build 1.0.2.1 only. Exact for the title's normal view; where its camera is wider or tighter, so is yours.", Ours::ViewFov(0), FOV, When::Now, None),
+    ours("fov_third_vehicle", "FOV: third person, vehicle", "Width of the view behind a vehicle you are in, horizontal degrees at 16:9. Default: the title's own. Game build 1.0.2.1 only.", Ours::ViewFov(1), FOV, When::Now, None),
+    ours("fov_first_on_foot", "FOV: first person, on foot", "Width of the first-person view on foot, horizontal degrees at 16:9. Default: the title's own. Not while First-person FOV is set. Game build 1.0.2.1 only.", Ours::ViewFov(2), FOV, When::Now, None),
+    ours("fov_first_vehicle", "FOV: first person, vehicle", "Width of the first-person view in a vehicle, horizontal degrees at 16:9. Default: the title's own. Not while First-person FOV is set. Game build 1.0.2.1 only.", Ours::ViewFov(3), FOV, When::Now, None),
+    // After PegasusVI v3.2.0 (`pegasus-game` `timecycle.rs`, GPL-3.0-or-later): the time of day's values for the picture (`csr-pc` `engine::timecycle`).
+    ours("tc_chromatic_aberration", "Chromatic aberration", "How much of the colour fringes at the picture's edges the time of day gives: less of them, none at 0%. Default: the console's. Not the console's picture when changed. Game build 1.0.2.1 only.", Ours::Timecycle(0), TC_PART, When::Now, Some("LARP_TC_CHROMATIC_ABERRATION")),
+    ours("tc_rt_reflection_roughness", "RT reflections: rough surfaces", "Ray-traced reflections on rougher surfaces too, with the full ray budget: more reflections, more GPU time. Default: the console's. Not the console's picture. Game build 1.0.2.1 only.", Ours::Timecycle(1), TC_LEVEL, When::Now, Some("LARP_TC_RT_REFLECTION_ROUGHNESS")),
+    ours("tc_gi_probe_bounce", "GI probes and bounces", "The light probes gather and shade more often and reach farther, and light bounces a little more: steadier indirect light, more GPU time. Default: the console's. Not the console's picture. Game build 1.0.2.1 only.", Ours::Timecycle(2), TC_LEVEL, When::Now, Some("LARP_TC_GI_PROBE_BOUNCE")),
+    ours("tc_crystal_water", "Crystal water", "Water never in its low-quality way; at ultra also a second refraction pass and stronger caustics. Default: the console's. Not the console's picture. Game build 1.0.2.1 only.", Ours::Timecycle(3), TC_LEVEL, When::Now, Some("LARP_TC_CRYSTAL_WATER")),
+    ours("tc_smooth_slod_fade", "Smooth far-detail fade", "The far detail levels fade in more gently and reach a little farther. Default: the console's. Not the console's picture. Game build 1.0.2.1 only.", Ours::Timecycle(4), TC_LEVEL, When::Now, Some("LARP_TC_SMOOTH_SLOD_FADE")),
+    ours("tc_rt_bvh_distance", "RT scene reach", "Objects stay in the ray-traced scene farther away, people and vehicles too: more in reflections and shadows, more GPU time and memory. Default: the console's. Not the console's picture. Game build 1.0.2.1 only.", Ours::Timecycle(5), TC_LEVEL, When::Now, Some("LARP_TC_RT_BVH_DISTANCE")),
     Setting {
         key: "vignette",
         page: Page::Picture,
@@ -1087,6 +1214,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("HUSTLER_DISTANT_RT_SHADOWS"),
+    },
+    Setting {
+        key: "colour_strength",
+        page: Page::Picture,
+        label: "Colour strength",
+        about: "How strong the colours of the finished picture are, in light: less towards grey, more towards vivid. The interface stays. Not the console's picture.",
+        target: Target::Light(Light::ColourStrength),
+        choices: &[c("100%", 1.0), c("0%", 0.0), c("50%", 0.5), c("75%", 0.75), c("90%", 0.9), c("110%", 1.1), c("125%", 1.25), c("150%", 1.5)],
+        when: When::Now,
+        env: Some("LARP_COLOUR_STRENGTH"),
+    },
+    Setting {
+        key: "yellow_cast",
+        page: Page::Picture,
+        label: "Yellow-cast reduction",
+        about: "Takes some of the yellow tint out of the finished picture, in light: blue raised where red and green are both above it, by at most 30% of its own, so saturated yellows stay. The interface stays. Not the console's picture.",
+        target: Target::Light(Light::YellowCast),
+        choices: &[c("off", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: Some("LARP_YELLOW_CAST"),
     },
     Setting {
         key: "shadow_lift",
@@ -1219,6 +1366,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("HUSTLER_LENS_FLARE"),
+    },
+    Setting {
+        key: "film_grain",
+        page: Page::Picture,
+        label: "Film grain",
+        about: "Off: the picture has no film grain (the title's own value where no time of day gives one). Game build 1.0.2.1 only.",
+        target: Target::ScreenEffect(ScreenEffect::FilmGrain),
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "weather",
@@ -1513,6 +1670,17 @@ pub const SETTINGS: &[Setting] = &[
         When::Now,
         Some("HUSTLER_PAUSE_IDLE_SECS"),
     ),
+    // From larp (larp-gpu `frame.rs` `set_background_fps`, picks155x, GPL-3.0-or-later), after larp-more-better's
+    // `LARP_UNFOCUSED_FPS`: a cap on the pacer's frame length (`csr-pc` `render::frames::most`).
+    ours(
+        "background_fps",
+        "Frame-rate cap in background",
+        "The most frames a second while the game's window is not in front (Alt+Tab), to save power and heat; off by default. In front, the frame-rate cap as set. Takes effect at once.",
+        Ours::BackgroundFps,
+        &[c("off", 0.0), c("5", 5.0), c("10", 10.0), c("15", 15.0), c("20", 20.0), c("30", 30.0)],
+        When::Now,
+        None,
+    ),
     ours(
         "record_side",
         "Render thread priority boost",
@@ -1579,9 +1747,9 @@ pub const SETTINGS: &[Setting] = &[
     ours(
         "cutscene_bars",
         "Black bars in cutscenes",
-        "The game's black bars above and below its cutscenes.",
+        "The game's black bars above and below its cutscenes. 16:9 only: not on a picture wider than 16:9 (larp's letterbox \"ultrawide\").",
         Ours::CutsceneBars,
-        SWITCH,
+        &[c("off", 0.0), c("on", 1.0), c("16:9 only", 2.0)],
         When::Now,
         Some("HUSTLER_CUTSCENE_BARS"),
     ),
@@ -1640,6 +1808,16 @@ pub const SETTINGS: &[Setting] = &[
         When::Now,
         None,
     ),
+    // Pad stick dead zone (csr), from larp (`gameinput/padcfg.rs` `past_dead_zone`, after jaxe's fork, GPL-3.0-or-later): off by default.
+    ours(
+        "stick_dead_zone",
+        "Stick dead zone",
+        "Controller only. Small moves of a worn, drifting stick are read as rest; past it the stick still reaches its full push. Off: the game's own dead zone only.",
+        Ours::StickDeadZone,
+        STICK_DEAD_ZONES,
+        When::Now,
+        None,
+    ),
     // Performance alerts (csr), from larpcity/larp (`larp-gpu` `alerts.rs`): off by default.
     ours(
         "perf_alerts",
@@ -1655,6 +1833,8 @@ pub const SETTINGS: &[Setting] = &[
     ours("alert_shaders", "Alert: shader compiles", "Draws waiting for their pipelines in play.", Ours::AlertMute(2), SWITCH, When::Now, None),
     ours("alert_hitches", "Alert: hitches", "Repeated long frames no counter explains. Shown at All only.", Ours::AlertMute(3), SWITCH, When::Now, None),
     ours("alert_integrity", "Alert: integrity", "A gate counted something in the last 5 s (F9's integrity row).", Ours::AlertMute(4), SWITCH, When::Now, None),
+    // From larp (larp-gpu `alerts.rs` `Kind::Runtime`, picks155x, GPL-3.0-or-later).
+    ours("alert_runtime", "Alert: upscaler", "An upscaler asked for that cannot run in this run (a missing runtime), and why.", Ours::AlertMute(5), SWITCH, When::Now, None),
     ours(
         "fsr_fg_swapchain",
         "FSR FG pacing: AMD swap chain",
@@ -1682,6 +1862,28 @@ pub const SETTINGS: &[Setting] = &[
         SWITCH,
         When::Start("the title's code is patched for it once, before it runs"),
         Some("LARP_CULL_AREA"),
+    ),
+    // From larp (larp-game `settings.rs` `achievement_toasts`, picks155x, GPL-3.0-or-later): the unlock's notice (`csr-pc`
+    // `achievements`), on as in larp.
+    ours(
+        "achievement_toasts",
+        "Achievement notifications",
+        "A short notice at the top when one unlocks. Off, unlocks are still kept and shown on the achievements' page.",
+        Ours::AchievementToasts,
+        SWITCH,
+        When::Now,
+        None,
+    ),
+    // From larp (larp-game `settings.rs` `weather_fix`, picks155x, GPL-3.0-or-later): the row of the engine's weather fixes
+    // (`csr-pc` `engine::weather`, `HUSTLER_WEATHER_FIX` going first).
+    ours(
+        "weather_fix",
+        "Weather fix",
+        "Experimental: puts right the title's stuck weather: expired weather holds, weather locks that scripts leave behind, and the season of the story chapter reached. Weather still changes slowly, by the title's own schedule. Game build 1.0.2.1 only. Off by default.",
+        Ours::WeatherFix,
+        SWITCH,
+        When::Start("the hook is placed once, before the title starts"),
+        Some("HUSTLER_WEATHER_FIX"),
     ),
     // Photos (csr), from larpcity/larp (`larp-hle` `photos.rs`): the capture service's PNGs (`csr-pc` `system::capture`).
     ours(
@@ -1745,10 +1947,32 @@ const STICK_SCALES: &[Choice] = &[
     c("150%", 1.50),
 ];
 const STICK_CURVES: &[Choice] = &[c("linear", 0.0), c("quadratic", 1.0)];
+const STICK_DEAD_ZONES: &[Choice] = &[c("off", 0.0), c("5%", 0.05), c("10%", 0.10), c("15%", 0.15), c("20%", 0.20), c("25%", 0.25), c("30%", 0.30)];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Our earlier larp's settings.ini: its keys read as csr's, `letterbox` the other way round.
+    #[test]
+    fn larps_keys_are_read_as_ours() {
+        assert_eq!(renamed_line("letterbox = on", "letterbox", "on").as_deref(), Some("cutscene_bars = off"));
+        assert_eq!(renamed_line("letterbox=OFF", "letterbox", "OFF").as_deref(), Some("cutscene_bars = on"));
+        assert_eq!(renamed_line("letterbox = ultrawide", "letterbox", "ultrawide").as_deref(), Some("cutscene_bars = 16:9 only"));
+        assert_eq!(renamed_line("texture_bias = +0.5 ; sharp", "texture_bias", "+0.5").as_deref(), Some("mip_bias = 0.5"));
+        assert_eq!(renamed_line("texture_bias = auto-soft", "texture_bias", "auto-soft").as_deref(), Some("mip_bias = auto-soft"));
+        assert_eq!(renamed_line("lens_flares = off", "lens_flares", "off").as_deref(), Some("lens_flare = off"));
+        assert_eq!(renamed_line("vignette = off", "vignette", "off"), None);
+        for new in ["mip_bias", "lens_flare", "cutscene_bars"] {
+            assert!(SETTINGS.iter().any(|s| s.key == new), "{new}");
+        }
+        let bars = SETTINGS.iter().find(|s| s.key == "cutscene_bars").unwrap();
+        for (_, _, now) in RENAMED_VALUES.iter().filter(|r| r.0 == "letterbox") {
+            assert!(bars.choices.iter().any(|c| c.text == *now), "{now}");
+        }
+        let mip = SETTINGS.iter().find(|s| s.key == "mip_bias").unwrap();
+        assert!(mip.choices.iter().any(|c| c.text == "0.5") && mip.choices.iter().any(|c| c.text == "auto-soft"));
+    }
 
     fn lines(text: &str, width: usize) -> usize {
         let mut lines = 1;

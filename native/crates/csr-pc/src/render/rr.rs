@@ -61,18 +61,80 @@ pub(super) fn on() -> bool {
     ASKED.load(Relaxed) && THERE.load(Relaxed) && !GIVEN_UP.load(Relaxed)
 }
 
-/// Has the engine leave its own filters for mirrored light off, which would smooth away what the model is to see. Only at the start.
+/// `LARP_RR_RAW=1` (off by default, at the start): all of Beer RR's places in the engine, not only its two filters, so it traces every
+/// reflection on the full grid, none from the screen and keeps no history of its own, and the model cleans all of it. A picture change
+/// against the console's and some of the card's time, so asked for; only with Ray Reconstruction on at the start
+/// (`merged_title::reflections`).
+fn raw_asked() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::screen::on("LARP_RR_RAW"))
+}
+
+/// Has the engine leave its own filters for mirrored light off, which would smooth away what the model is to see. Only at the start, with
+/// Ray Reconstruction on; from then on they follow it ([`filters_differ`], [`filters_at_reset`]).
 ///
 /// # Safety
 /// The program of this build is mapped at `base` and nothing of it runs yet.
-pub(super) unsafe fn filters_off(base: usize) {
-    let Some(build) = csr_game::identify(crate::title::BUILD) else { return };
-    for p in build.denoiser_filters {
-        // SAFETY: by contract; the bytes are compared.
-        match unsafe { csr_loader::patch(base + p.rva, p.expect, p.write) } {
-            Ok(()) => tracing::info!("Ray Reconstruction: the engine's {}", p.name),
-            Err(e) => tracing::warn!("Ray Reconstruction: the engine's filter stays ({} at +{:#x}): {e}", p.name, p.rva),
-        }
+pub(super) unsafe fn filters_off(base: usize, follows: bool) {
+    use merged_title::reflections::{Set, place};
+    let set = if raw_asked() { Set::Raw } else { Set::Filters };
+    // SAFETY: by contract; the bytes are compared.
+    match unsafe { place(crate::title::BUILD, base, set) } {
+        Ok(()) if follows => tracing::info!("Ray Reconstruction: the engine's filters of mirrored light off ({set:?}); back whenever it stops"),
+        Ok(()) => tracing::warn!("Ray Reconstruction: the engine's filters of mirrored light off ({set:?}) until the next start: its reset is not ours"),
+        Err(e) => tracing::warn!("Ray Reconstruction: the engine's filters of mirrored light stay ({set:?}): {e}"),
+    }
+    if raw_asked() && !matches!(merged_title::reflections::placed(), Some(Set::Raw)) {
+        tracing::warn!("Ray Reconstruction: LARP_RR_RAW: the engine's own reflections stay");
+    }
+}
+
+/// Whether the engine's filters are to be off: Ray Reconstruction makes the pictures, of DLSS's, or AMD's FSR Ray Regeneration denoises
+/// them before FSR ([`super::rayregen`]).
+fn filters_wanted_off(dlss: bool) -> bool {
+    (dlss && on()) || super::rayregen::filters_wanted_off()
+}
+
+/// Whether the engine's filters are not as Ray Reconstruction wants them (`dlss`: DLSS is wished): a reset of the engine's is to set them.
+pub(super) fn filters_differ(dlss: bool) -> bool {
+    merged_title::reflections::placed().is_some() && filters_wanted_off(dlss) == merged_title::reflections::stock()
+}
+
+/// Frames looked at after a turn before the engine's settings say whether it took.
+const TURN_SEEN: u32 = 120;
+static SINCE_TURN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The engine's reset begins, before it applies its settings (`raised`: [`super::upscaler`] asked for it, at the begin of a frame on this
+/// thread, for the filters): they follow Ray Reconstruction from here on.
+pub(super) fn filters_at_reset(dlss: bool, raised: bool) {
+    if !raised || !filters_differ(dlss) {
+        return;
+    }
+    let off = filters_wanted_off(dlss);
+    merged_title::reflections::turn(!off);
+    SINCE_TURN.store(0, Relaxed);
+    if off {
+        tracing::info!("Ray Reconstruction: the engine's filters of mirrored light off again");
+    } else {
+        tracing::info!("Ray Reconstruction: stops; the engine filters mirrored light itself again");
+    }
+}
+
+/// A frame begins: some time after a turn, whether the engine's settings took it is said, once.
+pub(super) fn filters_seen() {
+    let seen = SINCE_TURN.load(Relaxed);
+    if seen >= TURN_SEEN {
+        return;
+    }
+    SINCE_TURN.store(seen + 1, Relaxed);
+    if seen + 1 < TURN_SEEN {
+        return;
+    }
+    use merged_title::reflections::{is_off, is_stock, stock};
+    match (stock(), is_stock(), is_off()) {
+        (true, true, _) | (false, _, true) => tracing::info!("Ray Reconstruction: the engine's settings for mirrored light took it"),
+        (true, false, _) => tracing::warn!("Ray Reconstruction: the engine's filters of mirrored light are not seen back (its level has no samples, or its settings did not run again)"),
+        (false, _, false) => tracing::warn!("Ray Reconstruction: the engine's filters of mirrored light are not seen off"),
     }
 }
 
@@ -126,6 +188,24 @@ impl View {
             *to = -(0..3).map(|i| self.eye[i] * self.turned[i][axis]).sum::<f32>();
         }
         m
+    }
+
+    /// Its axes in the world: to the right, up, and the one it looks away from.
+    pub(super) fn axes(&self) -> [[f32; 3]; 3] {
+        std::array::from_fn(|r| [self.back[r][0], self.back[r][1], self.back[r][2]])
+    }
+
+    /// Where it is.
+    pub(super) fn eye(&self) -> [f32; 3] {
+        self.eye
+    }
+
+    /// One with these axes in the world (as [`Self::axes`]), at `eye`, and this projection.
+    #[cfg(test)]
+    pub(super) fn looking(axes: [[f32; 3]; 3], eye: [f32; 3], projection: Matrix) -> View {
+        let back: Matrix = std::array::from_fn(|r| if r < 3 { [axes[r][0], axes[r][1], axes[r][2], 0.0] } else { [0.0, 0.0, 0.0, 1.0] });
+        let turned = std::array::from_fn(|r| std::array::from_fn(|c| back[c][r]));
+        View { turned, back, eye, jitter: [0.0; 2], projection }
     }
 
     /// Whether a picture drawn with it is moved by so many pixels.
@@ -289,6 +369,11 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// Whether how far mirrored light went was found (the guide has it then).
+    pub(super) fn mirrored(&self) -> bool {
+        self.mirrored.is_some()
+    }
+
     /// All that is read of the engine's.
     pub(super) fn textures(&self) -> impl Iterator<Item = &Arc<Tex>> {
         self.surfaces.iter().chain(self.mirrored.iter().flatten())
@@ -345,6 +430,11 @@ static FAILED: AtomicU32 = AtomicU32::new(0);
 pub(super) fn find(r: &Renderer, wanted: &Wanted) -> Option<Found> {
     let found = look(&held(&TOLD), wanted, r.space.frames(), USED.load(Relaxed) != 0);
     found.inspect_err(|why| without(why)).ok()
+}
+
+/// What there is for a picture of AMD's FSR Ray Regeneration ([`super::rayregen`], whose log says what is missing); `used`: it denoised one.
+pub(super) fn found(r: &Renderer, wanted: &Wanted, used: bool) -> Result<Found, String> {
+    look(&held(&TOLD), wanted, r.space.frames(), used)
 }
 
 fn without(why: &str) {
@@ -407,8 +497,9 @@ fn words(render: [u32; 2], view: &View, mirrored: bool) -> [u32; WORDS] {
     w
 }
 
-/// Records what makes the guides of what was found, whose textures are at home. The guides are too, before and after.
-pub(super) fn guides(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, found: &Found, render: [u32; 2]) -> Result<Guides, String> {
+/// Records what makes the guides of what was found, whose textures are at home, with the kept water laid over them if there is some of this
+/// frame ([`super::rr_water`]). The guides are at home too, before and after.
+pub(super) fn guides(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, found: &Found, render: [u32; 2], water: Option<&super::rr_water::Taken>) -> Result<Guides, String> {
     let mut all = held(&MADE);
     let all = all.get_or_insert_default();
     all.left.retain(|(since, _)| since.elapsed() < Duration::from_secs(5));
@@ -439,7 +530,14 @@ pub(super) fn guides(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, f
     ];
     let writes = [0, 1, 2, 3].map(|i| (&guides[i], FORMATS[i]));
     guides.iter().for_each(|g| turn(list, g, Is::Home, Is::Written));
-    pass.run(device, list, &words(render, &found.view, far.is_some()), &reads, &writes, render.map(|s| s.div_ceil(8)));
+    let words = words(render, &found.view, far.is_some());
+    pass.run(device, list, &words, &reads, &writes, render.map(|s| s.div_ceil(8)));
+    if let Some(water) = water {
+        let words = super::rr_water::lay_words(&words, water.turn);
+        if let Err(why) = super::rr_water::lay(device, list, water, &words, (&found.depth.resource, DXGI_FORMAT(depth as i32)), writes, render) {
+            super::rr_water::said_once(&why);
+        }
+    }
     guides.iter().for_each(|g| turn(list, g, Is::Written, Is::Home));
     Ok(guides.clone())
 }

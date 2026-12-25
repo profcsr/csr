@@ -208,7 +208,10 @@ pub(super) fn install(device: &ID3D12Device) {
     let models = super::nvidia_files::folders();
     match prepare(device, &models) {
         Ok(path) => tracing::info!("DLSS: ready ({path}; models: {models:?})"),
-        Err(why) => tracing::warn!("DLSS: not to be had: {why}"),
+        Err(why) => {
+            tracing::warn!("DLSS: not to be had: {why}");
+            super::upscaler::missing(super::upscaler::Who::Dlss, &why);
+        }
     }
 }
 
@@ -260,6 +263,8 @@ struct Asked {
     refused: Option<([u32; 2], [u32; 2], u32)>,
     /// Which made the picture before this one (that with the rays: `true`); none: there is nothing before the next.
     last: Option<bool>,
+    /// The camera of the picture before, where Ray Reconstruction made it ([`super::rr_motion`]).
+    before: Option<rr::View>,
 }
 
 static CONTEXTS: Mutex<Option<HashMap<usize, Asked>>> = Mutex::new(None);
@@ -373,9 +378,33 @@ fn halton(mut index: i32, base: i32) -> f32 {
     sum
 }
 
-/// How many such places there are for a width drawn and a width shown.
-fn phases(render: u32, output: u32) -> i32 {
-    (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32
+/// How many such places there are for a width drawn and a width shown, and at least `floor`.
+fn phases(render: u32, output: u32, floor: i32) -> i32 {
+    ((8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32).max(floor)
+}
+
+/// Whether the switch `name` is an off word (`Some(true)`), an on word (`Some(false)`), or not set (`None`).
+pub(super) fn off_word(name: &str) -> Option<bool> {
+    const WORDS: [&str; 8] = ["0", "off", "false", "no", "1", "on", "true", "yes"];
+    csr_core::switch::word(name, &WORDS).map(|w| WORDS[..4].contains(&w.to_ascii_lowercase().as_str()))
+}
+
+/// The least places NVIDIA's guides ask of DLSS Super Resolution, and of Ray Reconstruction.
+const SR_PHASES: i32 = 16;
+const RR_PHASES: i32 = 32;
+
+/// `LARP_DLSS_JITTER_FLOOR` (on; `0` off): the engine's question how many places there are is answered with at least [`SR_PHASES`] where
+/// DLSS makes the picture (`dlss`: of a context of the engine's that has neither FSR nor XeSS, or before one is made, the upscaler taken),
+/// and at least [`RR_PHASES`] where Ray Reconstruction is to. FSR, DittoSR, XeSS and the engine's own keep their counts, so only DLSS's
+/// jitter changes (NVIDIA only). From funk-larp v2.2.0 73be0b4 by way of larp b793384985 (GPL-3.0-or-later).
+fn phase_floor(dlss: bool, rays: bool) -> i32 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| off_word("LARP_DLSS_JITTER_FLOOR") != Some(true));
+    match (on && dlss, rays) {
+        (false, _) => 0,
+        (true, true) => RR_PHASES,
+        (true, false) => SR_PHASES,
+    }
 }
 
 extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
@@ -383,10 +412,14 @@ extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
         return WRONG;
     }
     let desc = desc.cast_const();
+    let mut dlss = upscaler::who() == Who::Dlss;
     if !context.is_null() {
         // SAFETY: the engine's place for what `create` gave it.
         let name = unsafe { context.read() };
         let mut all = held(&CONTEXTS);
+        if let Some(asked) = all.as_ref().and_then(|all| all.get(&name)) {
+            dlss &= asked.fsr.is_none() && asked.xess.is_none();
+        }
         // SAFETY: a description of the engine's.
         let said = all.as_mut().and_then(|all| unsafe { all.get_mut(&name)?.fsr.as_mut()?.query(desc) });
         if let Some(DONE) = said {
@@ -401,7 +434,7 @@ extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
                 if out.is_null() {
                     return WRONG;
                 }
-                out.write(phases(field(desc, 0x10), field(desc, 0x14)));
+                out.write(phases(field(desc, 0x10), field(desc, 0x14), phase_floor(dlss, rr::on())));
             }
             0x1_0005 => {
                 let (index, count) = (field::<i32>(desc, 0x10), field::<i32>(desc, 0x14));
@@ -438,7 +471,25 @@ fn quality(part: f32) -> i32 {
 }
 
 const PRESET_K: u32 = 11;
+const PRESET_L: u32 = 12;
 const PRESET_M: u32 = 13;
+
+/// Whether the card is not one known to compute in FP8, which the models L and M are made for: an RTX 20 or 30 has none, and there they
+/// cost more of the card's time than the smaller picture gains (larp #6611, vodka 0.9.0).
+fn without_fp8() -> bool {
+    static WITHOUT: OnceLock<bool> = OnceLock::new();
+    *WITHOUT.get_or_init(|| {
+        let generation = super::card::get().filter(|c| c.vendor == super::driver_profile::NVIDIA).and_then(|c| crate::panels::f1::base::rig::rtx_generation(&c.name));
+        !generation.is_some_and(|(g, _)| g >= 40)
+    })
+}
+
+/// The model of each of the library's modes (DLAA, Quality, Balanced, Performance, Ultra Performance) when none is chosen: K up to
+/// Balanced, M for Performance and L for Ultra Performance; K for all of them on a card [`without_fp8`]. From vodka v0.9.0 `sr_preset`
+/// ("DLSS model by mode and card") and larp 035d17007e (#6611, K on RTX 20/30), GPL-3.0-or-later.
+fn own_models(without_fp8: bool) -> [u32; 5] {
+    if without_fp8 { [PRESET_K; 5] } else { [PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_L] }
+}
 /// No model is chosen.
 const OURS: u32 = u32::MAX;
 static MODEL: AtomicU32 = AtomicU32::new(OURS);
@@ -482,9 +533,10 @@ fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [
             map.u32(name, model);
         }
     } else {
-        map.u32(c"DLSS.Hint.Render.Preset.DLAA", if model == OURS { PRESET_K } else { model });
-        for name in [c"DLSS.Hint.Render.Preset.Quality", c"DLSS.Hint.Render.Preset.Balanced", c"DLSS.Hint.Render.Preset.Performance", c"DLSS.Hint.Render.Preset.UltraPerformance"] {
-            map.u32(name, if model == OURS { PRESET_M } else { model });
+        let own = own_models(without_fp8());
+        let names = [c"DLSS.Hint.Render.Preset.DLAA", c"DLSS.Hint.Render.Preset.Quality", c"DLSS.Hint.Render.Preset.Balanced", c"DLSS.Hint.Render.Preset.Performance", c"DLSS.Hint.Render.Preset.UltraPerformance"];
+        for (name, own) in names.into_iter().zip(own) {
+            map.u32(name, if model == OURS { own } else { model });
         }
     }
     let mut handle = std::ptr::null_mut();
@@ -495,8 +547,87 @@ fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [
         unsafe { (ngx.destroy)(params) };
         return Err(format!("{render:?} to {output:?} is refused ({said:#x})"));
     }
-    tracing::info!("{}: made for {render:?} to {output:?}, model {}, number {}", if rays { "Ray Reconstruction" } else { "DLSS" }, letter(model), MADE.fetch_add(1, Relaxed) + 1);
+    let shown = if rays || model != OURS { letter(model) } else { format!("{} (by card)", letter(own_models(without_fp8())[mode(quality(render[0] as f32 / output[0].max(1) as f32))])) };
+    tracing::info!("{}: made for {render:?} to {output:?}, model {shown}, number {}", if rays { "Ray Reconstruction" } else { "DLSS" }, MADE.fetch_add(1, Relaxed) + 1);
     Ok(Feature { handle: handle as usize, params: params as usize, render, output, auto_exposure, model })
+}
+
+/// The place of the library's quality value among [`own_models`]'s modes.
+fn mode(quality: i32) -> usize {
+    match quality {
+        5 => 0,
+        2 => 1,
+        1 => 2,
+        0 => 3,
+        _ => 4,
+    }
+}
+
+/// `LARP_DLSS_KEEP_SR`: `1` keeps Super Resolution ready beside Ray Reconstruction on every card, `0` lets it go after 300 pictures of Ray
+/// Reconstruction in a row; unset (auto) keeps it while the card has room ([`keep_room`]), and where the game goes back to it soon after it
+/// was let go (in fades, between menus) holds it from then on for 60 s, twice as long at each quick return up to 10 min, so that it is not
+/// made again in the middle of a list (a hitch). Over the budget it goes. From vodka v0.9.2 `LARP_DLSS_KEEP_SR` (`SrBackoff`, GPL-3.0-or-later).
+fn keep_sr() -> Option<bool> {
+    static KEEP: OnceLock<Option<bool>> = OnceLock::new();
+    *KEEP.get_or_init(|| off_word("LARP_DLSS_KEEP_SR").map(|off| !off))
+}
+
+/// Within so long of being let go Super Resolution is wanted again soon.
+const SOON: Duration = Duration::from_secs(15);
+const HOLD_LEAST: Duration = Duration::from_secs(60);
+const HOLD_MOST: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SrHold {
+    Armed,
+    /// Let go at `at`; made again within [`SOON`] it is held for `hold`.
+    Released { at: Instant, hold: Duration },
+    /// Made again soon at `since`, and kept for `hold`.
+    Held { since: Instant, hold: Duration },
+}
+
+static SR_HOLD: Mutex<SrHold> = Mutex::new(SrHold::Armed);
+
+/// Whether a card with `room` bytes for the game, of which it uses `used`, keeps Super Resolution beside Ray Reconstruction.
+fn keep_room(room: u64, used: u64) -> bool {
+    room >= 10 << 30 && room.saturating_sub(used) >= 1 << 30
+}
+
+impl SrHold {
+    /// Super Resolution is made at `now`.
+    fn made(&mut self, now: Instant) {
+        if let SrHold::Released { at, hold } = *self {
+            *self = if now.saturating_duration_since(at) < SOON { SrHold::Held { since: now, hold } } else { SrHold::Armed };
+            if let SrHold::Held { hold, .. } = self {
+                tracing::info!("DLSS: Super Resolution wanted again soon after it was let go: held for up to {} s", hold.as_secs());
+            }
+        }
+    }
+
+    /// Whether it goes at `now`, with `memory` (bytes used and room) where known: what is held stays for its time.
+    fn release(&mut self, now: Instant, memory: Option<(u64, u64)>) -> bool {
+        let over = memory.is_some_and(|(used, room)| used > room);
+        if !over && memory.is_some_and(|(used, room)| keep_room(room, used)) {
+            return false;
+        }
+        let hold = match *self {
+            _ if over => HOLD_LEAST,
+            SrHold::Held { since, hold } if now.saturating_duration_since(since) >= hold => (hold * 2).min(HOLD_MOST),
+            SrHold::Held { .. } => return false,
+            SrHold::Released { hold, .. } => hold,
+            SrHold::Armed => HOLD_LEAST,
+        };
+        *self = SrHold::Released { at: now, hold };
+        true
+    }
+}
+
+/// Whether Super Resolution goes now that Ray Reconstruction has made a while of pictures.
+fn sr_released(now: Instant) -> bool {
+    match keep_sr() {
+        Some(keep) => !keep,
+        None => held(&SR_HOLD).release(now, super::card::memory().map(|[used, room, _]| (used, room))),
+    }
 }
 
 /// A model for people.
@@ -576,12 +707,22 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     }
     let jitter = [number(0x168), number(0x16C)];
     let (hdr, vectors_at_output) = (asked.flags & HDR != 0, asked.flags & VECTORS_AT_OUTPUT != 0);
-    let found = if rr::on() && asked.fsr.is_none() && asked.xess.is_none() {
+    let rays_wished = rr::on() && asked.fsr.is_none() && asked.xess.is_none();
+    // (Asked by every picture Ray Reconstruction is wished for, before it can fail: the water one leaves is not the next one's.)
+    let water = if rays_wished && super::rr_water::asked() { super::rr_water::take(render, renderer.space.frames()) } else { None };
+    let found = if rays_wished {
         rr::find(&renderer, &rr::Wanted { render, jitter, depth: &depth, vectors: &vectors, hdr, vectors_at_output })
     } else {
         None
     };
-    let used: Vec<_> = [&color, &depth, &vectors, &out].into_iter().chain(&exposure).chain(masks.iter().flatten()).chain(found.iter().flat_map(|f| f.textures())).cloned().collect();
+    // The movements of what mirrors show, with the camera of the picture before if Ray Reconstruction made that and nothing was reset.
+    let before = asked.before.take().filter(|_| asked.last == Some(true) && !reset);
+    let motion_asked = super::rr_motion::asked() && asked.flags & (VECTORS_AT_OUTPUT | VECTORS_JITTERED) == 0 && asked.flags & DEPTH_INVERTED != 0;
+    // AMD FSR Ray Regeneration (`super::rayregen`, RX 9000, off by default): what it denoises with, as Ray Reconstruction finds it.
+    let wanted = rr::Wanted { render, jitter, depth: &depth, vectors: &vectors, hdr, vectors_at_output };
+    let regen = asked.fsr.as_ref().filter(|c| c.is_amd()).and_then(|_| super::rayregen::find(&renderer, &wanted));
+    let used: Vec<_> =
+        [&color, &depth, &vectors, &out].into_iter().chain(&exposure).chain(masks.iter().flatten()).chain(found.iter().chain(&regen).flat_map(|f| f.textures())).cloned().collect();
     let mut done = Err("no list to be had".to_owned());
     let mut neural = None;
     let mut inputs = None;
@@ -605,8 +746,16 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             read.dedup_by_key(|t| t.id);
             read.iter().for_each(|t| turn(list, &t.resource, Is::Home, Is::Read));
             let [a, b, c, d, e, f] = textures.map(|t| t.map(|t| &t.resource));
+            // (FSR Ray Regeneration's picture, if it made one, in the place of the engine's: at `Read`, home behind FSR.)
+            let composed = regen.as_ref().and_then(|found| {
+                let (exposure, reactive, planes) = (exposure.as_deref(), masks[0].as_deref(), [number(0x19C), number(0x1A0)]);
+                let (vectors_scale, pre_exposure) = ([number(0x170), number(0x174)], number(0x194));
+                let up = super::rayregen::Upscale { colour: &color, depth: &depth, vectors: &vectors, exposure, reactive, render, output, vectors_scale, jitter, pre_exposure, reset, planes, vectors_at_output };
+                super::rayregen::before_upscale(&renderer.device, list, found, &up)
+            });
             // SAFETY: the engine's description; an open list of ours, which keeps the textures.
-            done = unsafe { context.record(list, desc, [a, b, c, d, e, f, Some(&out.resource)], sharpen::strength()) };
+            done = unsafe { context.record(list, desc, [composed.as_ref().or(a), b, c, d, e, f, Some(&out.resource)], sharpen::strength()) };
+            composed.iter().for_each(|t| turn(list, t, Is::Read, Is::Home));
             read.iter().for_each(|t| turn(list, &t.resource, Is::Read, Is::Home));
             turn(list, &out.resource, Is::Written, Is::Home);
             if done.is_ok() {
@@ -667,9 +816,10 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         }
         let most = [asked.most[0].max(render[0]), asked.most[1].max(render[1])];
         // What both of its kinds are told; the answer of the library.
-        let make = |f: &Feature, fresh: bool| {
+        // (`bias`, `colour`: Ray Reconstruction's own, [`super::rr_glass`], [`super::rr_color`].)
+        let make = |f: &Feature, fresh: bool, bias: Option<&ID3D12Resource>, colour: Option<&ID3D12Resource>| {
             let map = Map(f.params as *mut Params);
-            map.resource(c"Color", color.resource.as_raw());
+            map.resource(c"Color", colour.unwrap_or(&color.resource).as_raw());
             map.resource(c"Output", between.as_ref().unwrap_or(&out.resource).as_raw());
             map.resource(c"Depth", depth.resource.as_raw());
             map.resource(c"MotionVectors", vectors.resource.as_raw());
@@ -680,6 +830,10 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                 let [reactive, transparency] = masks.each_ref().map(|m| m.as_ref().map_or(std::ptr::null_mut(), |t| t.resource.as_raw()));
                 map.resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive);
                 map.resource(c"TransparencyMask", transparency);
+            }
+            if let Some(bias) = bias {
+                // Ray Reconstruction's: the reactive mask with the glass in it ([`super::rr_glass`]).
+                map.resource(c"DLSS.Input.Bias.Current.Color.Mask", bias.as_raw());
             }
             let or_one = |v: f32| if v == 0.0 { 1.0 } else { v };
             for (name, value) in [
@@ -704,7 +858,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         done = (|| {
             if let Some(found) = &found {
                 let made = (|| {
-                    let guides = rr::guides(&renderer.device, list, found, render)?;
+                    let guides = rr::guides(&renderer.device, list, found, render, water.as_ref())?;
                     if asked.rays.is_none() {
                         asked.rays = Some(feature(ngx, asked.flags, list.as_raw(), most, output, auto_exposure, true)?);
                     }
@@ -716,15 +870,24 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     let (of_world, projection) = (found.view.of_world(), found.view.projection);
                     map.pointer(c"WorldToViewMatrix", of_world.as_ptr().cast());
                     map.pointer(c"ViewToClipMatrix", projection.as_ptr().cast());
-                    make(f, asked.last != Some(true))
+                    let bias = super::rr_glass::for_rays(&renderer.device, list, &masks, render);
+                    if motion_asked {
+                        let scale = [number(0x170), number(0x174)].map(|v| if v == 0.0 { 1.0 } else { v });
+                        let motion = super::rr_motion::for_rays(&renderer.device, list, found, &guides, before.as_ref(), water.as_ref(), [&depth, &vectors], &masks, scale, render);
+                        map.resource(c"GBuffer.SpecularMvec", motion.as_ref().map_or(std::ptr::null_mut(), |m| m.as_raw()));
+                    }
+                    let colour = super::rr_color::for_rays(&renderer.device, list, &color, render);
+                    make(f, asked.last != Some(true), bias.as_ref(), colour.as_ref())
                 })();
                 match made {
                     Ok(()) => {
                         rr::made();
                         asked.last = Some(true);
+                        asked.before = Some(found.view);
                         asked.steady += 1;
-                        // (It has done all of them for a while: the other gives its memory back.)
-                        if asked.steady == 300 {
+                        // (It has done all of them for a while: the other gives its memory back, unless it is kept ready.)
+                        if asked.steady % 300 == 0 && asked.feature.is_some() && sr_released(Instant::now()) {
+                            tracing::info!("DLSS: Super Resolution let go while Ray Reconstruction makes the pictures");
                             leave(asked.feature.take());
                         }
                         return Ok(());
@@ -735,14 +898,17 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             asked.steady = 0;
             if asked.feature.is_none() {
                 match feature(ngx, asked.flags, list.as_raw(), most, output, auto_exposure, false) {
-                    Ok(f) => asked.feature = Some(f),
+                    Ok(f) => {
+                        held(&SR_HOLD).made(Instant::now());
+                        asked.feature = Some(f);
+                    }
                     Err(why) => {
                         asked.refused = Some((render, output, MODEL.load(Relaxed)));
                         return Err(why);
                     }
                 }
             }
-            let done = make(asked.feature.as_ref().ok_or("it is not made")?, asked.last != Some(false));
+            let done = make(asked.feature.as_ref().ok_or("it is not made")?, asked.last != Some(false), None, None);
             asked.last = done.is_ok().then_some(false);
             done
         })();
@@ -774,10 +940,51 @@ mod tests {
 
     #[test]
     fn places_within_a_pixel_are_as_many_as_the_guide_says() {
-        assert_eq!([phases(2560, 2560), phases(1280, 2560), phases(1707, 2560)], [8, 32, 18]);
+        assert_eq!([phases(2560, 2560, 0), phases(1280, 2560, 0), phases(1707, 2560, 0)], [8, 32, 18]);
+        // NVIDIA's floors, and above them the area's count.
+        assert_eq!([phases(2560, 2560, SR_PHASES), phases(2560, 2560, RR_PHASES), phases(1707, 2560, SR_PHASES), phases(853, 2560, RR_PHASES)], [16, 32, 18, 73]);
+        assert_eq!([phase_floor(false, false), phase_floor(false, true)], [0, 0], "only where DLSS makes it");
+        assert_eq!([phase_floor(true, false), phase_floor(true, true)], [SR_PHASES, RR_PHASES]);
         let all: Vec<[f32; 2]> = (1..=8).map(|i| [halton(i, 2) - 0.5, halton(i, 3) - 0.5]).collect();
         assert!(all.iter().flatten().all(|v| (-0.5..0.5).contains(v)));
         assert_eq!(all[0][0], 0.0);
+    }
+
+    #[test]
+    fn the_model_goes_by_the_card_and_the_mode() {
+        // DLAA, Quality, Balanced, Performance, Ultra Performance by the parts of the output drawn.
+        let modes = [1.0, 0.667, 0.58, 0.5, 0.333].map(|p| mode(quality(p)));
+        assert_eq!(modes, [0, 1, 2, 3, 4]);
+        assert_eq!(modes.map(|m| own_models(false)[m]), [PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_L], "RTX 40 and on");
+        assert_eq!(modes.map(|m| own_models(true)[m]), [PRESET_K; 5], "RTX 20 and 30");
+        assert_eq!([letter(PRESET_K), letter(PRESET_L), letter(PRESET_M)], ["K", "L", "M"]);
+    }
+
+    #[test]
+    fn super_resolution_is_held_where_it_comes_back_soon() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        const GIB: u64 = 1 << 30;
+        // A card with room keeps it; over its budget it goes, whatever is held.
+        let mut hold = SrHold::Armed;
+        assert!(!hold.release(t, Some((4 * GIB, 12 * GIB))) && hold == SrHold::Armed);
+        assert!(hold.release(t, Some((7 * GIB, 8 * GIB))));
+        assert_eq!(hold, SrHold::Released { at: t, hold: HOLD_LEAST });
+        // Back within 15 s: held for 60 s, then let go and held twice as long at the next quick return.
+        hold.made(t + s(5));
+        assert_eq!(hold, SrHold::Held { since: t + s(5), hold: HOLD_LEAST });
+        assert!(!hold.release(t + s(30), Some((7 * GIB, 8 * GIB))));
+        assert!(hold.release(t + s(70), Some((7 * GIB, 8 * GIB))));
+        assert_eq!(hold, SrHold::Released { at: t + s(70), hold: s(120) });
+        hold.made(t + s(71));
+        assert!(hold.release(t + s(71), Some((9 * GIB, 8 * GIB))), "over the budget it goes");
+        assert_eq!(hold, SrHold::Released { at: t + s(71), hold: HOLD_LEAST });
+        // A slow return starts again; the longest hold is 10 min.
+        hold.made(t + s(200));
+        assert_eq!(hold, SrHold::Armed);
+        let mut long = SrHold::Held { since: t, hold: s(500) };
+        assert!(long.release(t + s(500), None));
+        assert_eq!(long, SrHold::Released { at: t + s(500), hold: HOLD_MOST });
     }
 
     #[test]
@@ -787,6 +994,7 @@ mod tests {
         desc[0] = 0x1_0004;
         desc[2] = 1280 | 2560 << 32;
         desc[3] = &raw mut count as u64;
+        // (No upscaler of ours is taken in a test: the count is the area's.)
         assert_eq!((query(std::ptr::null_mut(), desc.as_mut_ptr().cast()), count), (DONE, 32));
         desc[0] = 5;
         assert_eq!(query(std::ptr::null_mut(), desc.as_mut_ptr().cast()), UNKNOWN);

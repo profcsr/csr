@@ -223,8 +223,26 @@ pub(crate) fn window() -> Option<HWND> {
 
 /// What is down now, for the game.
 pub(crate) fn down() -> Keys {
+    let swapped = buttons_swapped(); // csr
     // SAFETY: a plain query.
-    asked().down(|vk| unsafe { GetAsyncKeyState(vk.into()) } < 0)
+    asked().down(|vk| unsafe { GetAsyncKeyState(physical(vk, swapped).into()) } < 0)
+}
+
+/// csr: whether Windows has the mouse's buttons swapped (the left-handed setting): its messages then come for the logical buttons, and
+/// `GetAsyncKeyState` still answers for the physical ones. From vodka 0.7.7 (#1994, Kal0s-design), GPL-3.0-or-later.
+pub(crate) fn buttons_swapped() -> bool {
+    // SAFETY: a plain query.
+    unsafe { wm::GetSystemMetrics(wm::SM_SWAPBUTTON) != 0 }
+}
+
+/// csr: the key `GetAsyncKeyState` is asked for the logical key `vk`: with the buttons swapped the left button is the physical right and
+/// the other way round.
+pub(crate) fn physical(vk: u8, swapped: bool) -> u8 {
+    match (vk, swapped) {
+        (1, true) => 2,
+        (2, true) => 1,
+        _ => vk,
+    }
 }
 
 /// What this frame is given, `down` being down: the presses since the frame before are in it.
@@ -332,6 +350,13 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapped_buttons_are_asked_for_by_their_physical_keys() {
+        assert_eq!((physical(1, true), physical(2, true)), (2, 1));
+        assert_eq!((physical(1, false), physical(2, false)), (1, 2));
+        assert_eq!((physical(4, true), physical(0x41, true)), (4, 0x41), "only left and right swap");
+    }
 
     fn keys(vks: &[u8]) -> Keys {
         vks.iter().copied().collect()

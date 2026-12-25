@@ -107,8 +107,10 @@ pub(crate) mod gpu {
     }
 
     pub(crate) mod slfg {
+        /// Whether NVIDIA's Streamline makes the generated pictures: never in this program, whose DLSS frame generation is NGX's own
+        /// (`crate::render::dlssg`; F1's `fg_backend` row says so).
         pub(crate) fn live() -> bool {
-            true
+            false
         }
     }
 

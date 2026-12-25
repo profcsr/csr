@@ -41,11 +41,14 @@ impl DepsView {
 }
 
 impl App {
-    /// An NVIDIA card in this PC (DLSS is fetched only then).
-    fn has_nvidia(&self) -> bool {
-        self.hw
-            .as_ref()
-            .is_some_and(|h| h.gpu_vendor == crate::system::GpuVendor::Nvidia)
+    /// The kinds of card in this PC that items are only for (DLSS on an
+    /// NVIDIA card, AMD's denoiser on an RX 9000).
+    fn cards(&self) -> deps::Cards {
+        let hw = self.hw.as_ref();
+        deps::Cards {
+            nvidia: hw.is_some_and(|h| h.gpu_vendor == crate::system::GpuVendor::Nvidia),
+            amd_rdna4: hw.is_some_and(|h| h.gpu_family == crate::system::GpuFamily::Rdna4),
+        }
     }
 
     fn deps_bin(&self) -> PathBuf {
@@ -61,9 +64,9 @@ impl App {
             return;
         }
         let bin = self.deps_bin();
-        let nvidia = self.has_nvidia();
+        let cards = self.cards();
         self.deps.check = Some(Task::start(ctx, move || {
-            let checks = deps::check(Manifest::builtin(), &bin, nvidia);
+            let checks = deps::check(Manifest::builtin(), &bin, cards);
             launchlog::info("deps", &format!("checked: {}", deps::summary(&checks)));
             checks
         }));
@@ -114,7 +117,7 @@ impl App {
             return;
         }
         let bin = self.deps_bin();
-        let nvidia = self.has_nvidia();
+        let cards = self.cards();
         let progress = deps::Shared::default();
         let cancel = Arc::new(AtomicBool::new(false));
         self.deps.progress = progress.clone();
@@ -124,7 +127,7 @@ impl App {
         let tick = ctx.clone();
         self.deps.job = Some(Task::start(ctx, move || {
             let manifest = Manifest::builtin();
-            let checks = deps::check(manifest, &bin, nvidia);
+            let checks = deps::check(manifest, &bin, cards);
             launchlog::info(
                 "deps",
                 &format!("before {}: {}", mode.word(), deps::summary(&checks)),
@@ -158,7 +161,7 @@ impl App {
                 stamp: Stamp::now().file_stamp(),
             };
             let outcomes = job.run(&checks, &ids);
-            let after = deps::check(manifest, &bin, nvidia);
+            let after = deps::check(manifest, &bin, cards);
             launchlog::info(
                 "deps",
                 &format!("after {}: {}", mode.word(), deps::summary(&after)),

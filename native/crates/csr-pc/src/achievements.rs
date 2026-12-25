@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -192,6 +193,13 @@ pub(crate) struct Shown {
 
 static ON: OnceLock<Sender<(u32, u32)>> = OnceLock::new();
 static NOW: Mutex<Option<Progress>> = Mutex::new(None);
+/// The settings' `achievement_toasts` row: whether an unlock shows a notice (on by default; off, it is still kept). From larp
+/// (larp-hle `modules/achievements.rs` `set_toasts`, picks155x, GPL-3.0-or-later).
+static TOASTS: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_toasts(on: bool) {
+    TOASTS.store(on, Relaxed);
+}
 
 /// Whether they are kept in this run.
 fn kept() -> bool {
@@ -249,7 +257,7 @@ fn heard(file: &Path, number: u32, percent: u32) {
     }
     drop(now);
     panels::page_changed();
-    if got {
+    if got && TOASTS.load(Relaxed) {
         let name = name(number as usize);
         let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[number as usize - 1].to_string());
         // csr: or csr's toast, with LARP_ACH_TOAST=1 (CARRY-MERGED.md).

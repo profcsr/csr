@@ -9,6 +9,7 @@ pub(crate) mod csr;
 pub(crate) mod f1;
 pub(crate) use f1::set_by_rows;
 mod figures;
+pub(crate) mod keys; // csr: LARP_MENU_KEYS, LARP_OVERLAY_KEY
 mod limits;
 mod load;
 mod notice;
@@ -186,6 +187,11 @@ pub(crate) fn over(size: [u32; 2]) -> Vec<Arc<Pane>> {
     if ANY.load(Acquire) { lock(&PANES).clone() } else { Vec::new() }
 }
 
+/// csr: the menu's rows whose part begins before the menu is read (the player's ReShade, the window's place), handed to their switches.
+pub fn early(settings: &std::path::Path) {
+    f1::base::begin::early(settings);
+}
+
 /// The menu reads what the player chose in it. (`settings`: the file they are in, which has been read.)
 pub fn load(settings: std::path::PathBuf) {
     f1::load(settings);
@@ -193,12 +199,9 @@ pub fn load(settings: std::path::PathBuf) {
 
 /// A message for the game's window. True: it was for a panel, and Windows has nothing more to do with it.
 pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
-    const F1: usize = 0x70;
     const F2: usize = 0x71;
     const F3: usize = 0x72;
     const F4: usize = 0x73;
-    const F9: usize = 0x78;
-    const F10: usize = 0x79;
     const STILL_DOWN: isize = 1 << 30;
     if THREAD.get().is_none() {
         return false;
@@ -207,9 +210,12 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     let key = |down| tell(Event::Key { vk: which(wparam, lparam), down });
     // (While the menu waits for a key, any may be it.)
     let ours = !mnk::capturing_rebind();
+    // csr: the menu's, the classic panel's and the figures' keys (LARP_MENU_KEYS, LARP_OVERLAY_KEY; F1, F10 and F9 unset).
+    let keys = keys::keys();
+    let (menu, figures) = (keys::is_menu(wparam), wparam == usize::from(keys.figures));
     match message {
         // (F2's and F4's panels and F3's are the engine's: csr's look has F9's sizes only, as larp had.)
-        WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F2 && !csr::on() => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F2 && !csr::on() && !menu && !figures => {
             if !again {
                 rows::turn_limits();
             }
@@ -222,14 +228,14 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F9 => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if ours && figures => {
             if !again {
                 // (Shift+F9 goes back a size, as larp's F9 did.)
                 if csr::on() && shift_held() { fewer_figures() } else { more_figures() }
             }
             true
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F3 && !csr::on() => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F3 && !csr::on() && !menu && !figures => {
             if !again {
                 FIGURES.store(overlay::shown_or_not(FIGURES.load(Relaxed)), Relaxed);
                 tell(Event::Changed);
@@ -249,11 +255,11 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if open() || matches!(wparam, F1 | F10) => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if open() || menu => {
             if !again {
                 // csr: F1 opens the engine's menu (the new look), F10 csr's classic panel.
-                if matches!(wparam, F1 | F10) {
-                    f1::opened_with(wparam == F1);
+                if menu {
+                    f1::opened_with(wparam == usize::from(keys.menu));
                 }
                 key(true);
             }
@@ -263,7 +269,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             key(false);
             true
         }
-        WM_KEYUP | WM_SYSKEYUP if open() || matches!(wparam, F1 | F9 | F10) || matches!(wparam, F2 | F3) && !csr::on() => {
+        WM_KEYUP | WM_SYSKEYUP if open() || menu || figures || matches!(wparam, F2 | F3) && !csr::on() => {
             key(false);
             true
         }
@@ -324,7 +330,7 @@ fn which(wparam: usize, lparam: isize) -> u8 {
 /// What the menu is asked by the keys that are held, as the engine has them.
 fn wanted(keys: &[u8]) -> u32 {
     let of = |&vk: &u8| match vk {
-        0x70 | 0x79 => f1::TOGGLE,
+        vk if keys::is_menu(usize::from(vk)) => f1::TOGGLE,
         0x26 => f1::UP,
         0x28 => f1::DOWN,
         0x25 => f1::LEFT,

@@ -8,7 +8,7 @@ members = []
 [package]
 name = "csr-starter"
 description = "Makes the native renderer's files on the player's PC: the PC program, render.pack, and a status the launcher reads."
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

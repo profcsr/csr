@@ -258,7 +258,7 @@ fn drawn_on(gpu: &Gpu, pass: &mut Pass, canvas: Canvas, format: DXGI_FORMAT, whi
     }
 }
 
-const PLAIN: Wanted = Wanted { exposure: 0.0, lift: 0.0, scale: 1.0, at_edge: false, radar: true };
+const PLAIN: Wanted = Wanted { exposure: 0.0, lift: 0.0, yellow: 0.0, strength: 1.0, scale: 1.0, at_edge: false, radar: true };
 
 /// The radar's corner gets smaller, larger or goes to the edge; the rest of the interface stays where it is.
 #[test]
@@ -400,6 +400,51 @@ fn dark_parts_of_the_picture_are_lifted() {
     let ten_bits = DXGI_FORMAT_R10G10B10A2_UNORM;
     let [bright, want] = [&mut pass, &mut plain].map(|p| drawn(&gpu, p, SIZE, ten_bits, 100.0, &under, false, None));
     assert_eq!(bright.rows, want.rows);
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
+/// The yellow cast: blue rises where red and green are both above it, by at most 30% of its light, and the light added is taken out; grey,
+/// blue and the interface stay.
+#[test]
+fn the_yellow_cast_is_taken_out_of_the_picture_only() {
+    let Some(gpu) = Gpu::get() else { return };
+    const SIZE: [u32; 2] = [16, 4];
+    let textures = Textures::new(&gpu.device).unwrap();
+    // Left half a warm colour (blue lowest), right half grey; blue in the lowest byte of the format's view (R8G8B8A8: red lowest).
+    let warm = |x: u32, _: u32| if x < 8 { 0xff40_a0c0 } else { 0xff80_8080 };
+    let under = texture(&gpu, &textures, 0x100, SIZE, 28, warm);
+    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |_, y| if y == 0 { 0xff00_0000 } else { 0 });
+    let mut pass = Pass::new(&gpu.device).unwrap();
+    pass.wanted = || Wanted { yellow: 1.0, ..PLAIN };
+    let shot = drawn(&gpu, &mut pass, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, 0.0, &under, false, Some(&over));
+    let l = |byte: u32| (f64::from(byte) / 255.0).powf(2.2);
+    let (r, g, b) = (l(0xc0), l(0xa0), l(0x40));
+    let rise = (r.min(g) - b).clamp(0.0, 0.3 * b);
+    let back = |v: f64| (v.max(0.0).powf(1.0 / 2.2) * 255.0).round() as i32;
+    let want = [back(r - rise * 0.0722), back(g - rise * 0.0722), back(b + rise * (1.0 - 0.0722))];
+    assert!(near(eight(at(&shot, 2, 2)), want, 1), "{:x} for {want:?}", at(&shot, 2, 2));
+    assert!(near(eight(at(&shot, 12, 2)), [0x80; 3], 0), "grey: {:x}", at(&shot, 12, 2));
+    assert_eq!(at(&shot, 2, 0), 0xff00_0000, "the interface");
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
+/// Colour strength 0 makes the picture grey in light, the interface stays.
+#[test]
+fn no_colour_strength_is_grey() {
+    let Some(gpu) = Gpu::get() else { return };
+    const SIZE: [u32; 2] = [16, 4];
+    let textures = Textures::new(&gpu.device).unwrap();
+    let under = texture(&gpu, &textures, 0x100, SIZE, 28, |_, _| 0xff40_a0c0);
+    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |_, y| if y == 0 { 0xff00_00ff } else { 0 });
+    let mut pass = Pass::new(&gpu.device).unwrap();
+    pass.wanted = || Wanted { strength: 0.0, ..PLAIN };
+    let shot = drawn(&gpu, &mut pass, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, 0.0, &under, false, Some(&over));
+    let l = |byte: u32| (f64::from(byte) / 255.0).powf(2.2);
+    let grey = ((0.2126 * l(0xc0) + 0.7152 * l(0xa0) + 0.0722 * l(0x40)).powf(1.0 / 2.2) * 255.0).round() as i32;
+    assert!(near(eight(at(&shot, 3, 2)), [grey; 3], 1), "{:x} for {grey}", at(&shot, 3, 2));
+    assert_eq!(at(&shot, 3, 0), 0xff00_00ff, "the interface");
     let said = gpu.complaints();
     assert!(said.is_empty(), "{}", said.join(" | "));
 }

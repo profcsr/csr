@@ -383,7 +383,12 @@ pub(super) fn fence(value: u64) -> usize {
 /// As [`one_of`].
 pub(super) unsafe fn wait(fence: usize, value: u64) -> bool {
     // SAFETY: the caller's.
-    unsafe { one_of::<Fence, _>(fence, &FENCES) }.map(|f| f.word.wait(value)).is_some()
+    unsafe { one_of::<Fence, _>(fence, &FENCES) }
+        .map(|f| {
+            let _noted = (f.word.now() < value).then(|| super::stall::doing(super::stall::Doing::FenceWait, value)); // csr: stall
+            f.word.wait(value)
+        })
+        .is_some()
 }
 
 extern "system" fn says(this: &Fence) -> u64 {

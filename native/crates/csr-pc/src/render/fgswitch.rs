@@ -222,6 +222,7 @@ mod tests {
         assert_eq!(owner_for((3, Generator::Xess), all), Owner::Intel);
         assert_eq!(owner_for(FSR, all), Owner::Amd);
         assert_eq!(owner_for(MVFG, all), Owner::Ours);
+        assert_eq!(owner_for((1, Generator::Ditto), all), Owner::Ours, "DittoSR: our pacer");
         assert_eq!(owner_for((2, Generator::Dlss), all), Owner::Ours);
         // Off: ours, whoever is chosen (as a start with it off).
         assert_eq!(owner_for((0, Generator::Xess), all), Owner::Ours);

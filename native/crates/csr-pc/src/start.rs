@@ -21,6 +21,7 @@ use crate::{achievements, advice, engine, panels, player, render, rows, scale, s
 pub fn begin() -> usize {
     csr_core::logging::init();
     tracing::info!("the game's PC version, build {}", option_env!("HUSTLER_BUILD_ID").unwrap_or("dev"));
+    render::space::hold_low_addresses(); // csr: before anything else takes them
     let why = match std::panic::catch_unwind(set_up) {
         Ok(Ok(Some(entry))) => return entry,
         // (It was started to do something for the game, and that is done.)
@@ -148,6 +149,12 @@ fn set_up() -> Result<Option<usize>, String> {
         tracing::info!("this version: {}", own.name);
     }
     let mut at = Folders::find()?;
+    // csr: the menu's ReShade and window place rows (`reshade`, `window_place`) before their parts read their switches.
+    panels::early(&at.data.join("settings.ini"));
+    // csr: the player's own ReShade, only with LARP_RESHADE=1, before anything asks Windows for a card; never for the compiling process.
+    if render::only_compiles().is_none() {
+        system::reshade::load(&at.program);
+    }
     tracing::info!("the game's files: {}; the player's: {}; what can be made again: {}", at.game.display(), at.data.display(), at.cache.cache_dir.display());
     let places = render::Places {
         programs: variable("HUSTLER_PC_RENDER_PACK").map_or_else(|| at.program.join("render.pack"), PathBuf::from),
@@ -167,6 +174,7 @@ fn set_up() -> Result<Option<usize>, String> {
     let image = csr_loader::own_program(own.info, at.game.join(merged_names::title_names::exe())).map_err(said)?;
     let base = image.base();
     settings::load(at.data.join("settings.ini"));
+    system::window_place::keep_in(at.data.join("window.txt")); // csr: LARP_WINDOW_PLACE
     rows::begins(base, image.info().size_of_image as usize);
     csr_core::i18n::initialize(None);
     panels::load(at.data.join("settings.ini"));
@@ -176,6 +184,8 @@ fn set_up() -> Result<Option<usize>, String> {
     let host = csr_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, first_look: achievements::pause::first_look, ask: panels::asked, tell: panels::brief, controls_ready: watch::controls_ready, hold: watch::hold_controls };
     // SAFETY: the program of this build, by the hash of the file it was made from; nothing of it has run, and this is its first thread.
     unsafe {
+        // csr: the scene queue's room first, before any hook, as the recording threads' arrays (LARP_SCENE_QUEUE_ROOM).
+        engine::scene_queue::room(base);
         engine::threads::recording_threads(base);
         render::card()?;
         scale::install(base)?;
@@ -191,6 +201,7 @@ fn set_up() -> Result<Option<usize>, String> {
         advice::begins();
         achievements::install(base);
         achievements::pause::install(base);
+        system::exit_game::install(base); // csr: LARP_EXIT_GAME
         // (Only with `HUSTLER_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;
@@ -204,6 +215,7 @@ fn set_up() -> Result<Option<usize>, String> {
     system::census::install(&programs)?;
     // csr (CARRY-MERGED.md): larp's title patches after all of the above, each byte-checked; then the first thread's place.
     // SAFETY: the program of this build, nothing of it has run, and every patch of the above is in place.
+    merged_title::frames_from(render::frames::now);
     unsafe { merged_title::install(title::BUILD, base) };
     merged_cpu::main_title_thread();
     tracing::info!("everything is in place; the game begins");
@@ -225,6 +237,8 @@ fn crashes(at: &Folders, base: usize) {
     let on = csr_loader::answer_gone_objects(base);
     tracing::info!("a script's call on an object that is gone is {}", if on { "answered (HUSTLER_SCRIPT_NULL=0: not)" } else { "left to crash" });
     csr_loader::guard_script_faults(base); // csr: two more script faults and the entity test (CARRY-MERGED.md)
+    csr_loader::known_ends_in(base, title::BUILD); // csr: the crash report says what is known of an end
+    csr_loader::quiet_watchdog(base, title::BUILD); // csr: LARP_TITLE_WATCHDOG=0
     // An end the C library brings about (a library's own check that failed, an exception nobody took) passes every handler of crashes by.
     extern "C" fn aborted(_: i32) {
         let mut callers = [std::ptr::null_mut(); 40];

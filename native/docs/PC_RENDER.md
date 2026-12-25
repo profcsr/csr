@@ -40,12 +40,18 @@ these, never by nought.
 
 `card.rs`. A console has one graphics chip and its game never asks what that can do. A PC has any card, or several, so this is asked first: shader model
 6.6, a million views (binding tier 3), memory filled in piece by piece (tiled resources tier 2), mesh shaders, ray tracing out of ordinary programs
-(DXR 1.1), enhanced barriers, and memory of the card's that the processor writes in place (resizable BAR). The first card that has all of it, in
-Windows' order for games, is the one; if there is none, the game does not start and the message says what each card lacks.
+(DXR 1.1) and enhanced barriers. The first card that has all of it, in Windows' order for games, is the one; if there is none, the game does not start
+and the message says what each card lacks. Memory of the card's that the processor writes in place (resizable BAR) is asked too, but it is no need.
 
 Where Windows or the driver has no such heaps, NVIDIA's driver may still make them through NVAPI (`cvv.rs`, setting `nvapi_cvv = on`, `HUSTLER_CVV=1`; from the
 next start). It is asked only if the setting is on, and is good enough if it shows the processor more than 256 MiB, which is what a card without resizable
 BAR shows. Those heaps then are what the renderer's memory for the processor is placed in.
+
+Where neither is there (resizable BAR or Smart Access Memory off), those heaps are of ordinary memory the card reads over PCIe (`cvv::SHARED`: a custom
+heap, written combined, in L0), and so are the mapped buffers (`views.rs` `Mapped`) and the indirect pass's counters: the same bytes in the same places,
+written before the same fences, so every picture and every wait is the same; it is slower, and the log says so with what would help. `LARP_NO_REBAR=1`,
+or F1's `rebar` row off (`HUSTLER_GPU_UPLOAD=0`), takes that way on a card that has the card's own, to try it (on an RX 6700 XT every GPU test of the
+renderer gives the same results either way).
 
 The device and the queue for graphics are made here, before anything asks for one, with the debug layer (`HUSTLER_D3D12_DEBUG=1`) or the record of
 what the card is at (`HUSTLER_D3D12_DRED=1`) in front of it if they are wanted.
@@ -225,6 +231,8 @@ file's: what is not copied over stays.
 
 A depth texture cannot be written by shaders on a PC. One the engine writes so has a twin for each plane (`Tex::twins`) in a plain format; it is copied
 there before and back behind. The engine's formats 118, 119 and 120 are depth formats that are read as 32-bit, 16-bit and packed ones.
+Pipelines that draw to 118 (16-bit depth with stencil, here 32-bit float) have their constant depth bias scaled by 256 (`depth_bias.rs`,
+`LARP_D16_BIAS`): D3D12 counts it in steps of the depth format, `1/65535` on the console, `2^(e-23)` on float depth.
 (The light classes depend on it: a program writes each block's class into a depth texture, and the lighting's draws test for "equal". Without the
 twin whole blocks of 128 pixels stayed dark.)
 
@@ -504,6 +512,9 @@ functions of both kinds of contexts), `shaders/rays.hlsl`.
   the card's own address, so the engine's instance descriptions and views name the right structure without any translation. Sizes come from the
   driver. Neither is a limit the console has; a play run (12-25) used 395 MiB of the 2 GiB, 250 of them the engine's own arena, and
   72 MiB of the 4 GiB. A structure that finds no room is counted in G2.
+* **Addresses kept apart** (`numbers.rs`). The engine's entry for a file's structure holds the file's bytes' address, then ours: an address in the
+  structures' field is taken for ours. The process's addresses of the field's numbers are reserved while it is there (another field is made, up
+  to 16 times, where some are in use), so a file the process put there cannot go unbuilt. Where none could be, G2 counts it.
 * **The engine's arena.** Structures that change each frame lie in one stretch the engine deals out itself; it gets a stretch of the same buffer.
 * **Structures of the game's files** are in the console's format. What we build comes from the geometry the file's record names, at the time the
   engine asks for the copy.
@@ -627,14 +638,22 @@ size the engine does not have gets into its list of sizes (`engine/shapes.rs`).
 
 `render/hdr.rs`. The engine asks once, as it starts, whether its picture goes out in high dynamic range. With the setting `hdr` (`HUSTLER_HDR`; off by
 itself) and HDR on in Windows for the screen the window is on, it is told so, with the screen's darkest and brightest. Then the window's buffers are
-HDR10 (ten bits a colour, PQ, BT.2020) until the program ends. Otherwise nothing changes, and the log says why. Windows' own switch is never touched.
+HDR10 (ten bits a colour, PQ, BT.2020) until the program ends, unless the window refuses HDR10 for them (asked twice): then its next buffers and
+the picture are ordinary ones, an engine that asks again is told there is no HDR, and the log asks for a restart. Otherwise nothing changes, and the
+log says why. Windows' own switch is never touched. `hdr_black_level` and `hdr_brightness` (0 to 100, the title's 50 by itself) are the title's own
+HDR fields, taken at once. `LARP_HDR_REFRESH=1` (off) moves the black level one step for one settings apply once the world has been drawn for 2 s
+in HDR, and back (`settings/hdr_refresh.rs`): vodka's fix for a picture that starts dim in HDR now and then, a miss inside the title it does not
+explain; the native title is answered the same way, so whether it needs it is not known.
 `HUSTLER_HDR_PAPER_WHITE` (80 to 500 nits, 150 by itself) is how bright the interface's white is, `HUSTLER_HDR_MAX_NITS` stands for the screen's brightest.
 
 ### Reflex
 
 `render/reflex.rs`. On an NVIDIA card the driver may hold the engine's thread before each tick of the game until the card can take the frame the tick
 makes, and it is told where a frame's simulation, its lists and its present begin and end. The frame's number goes from the tick over the turn of the
-frame heaps and the thread that draws to the one that feeds the card. The setting `reflex` (off, on, boost; `HUSTLER_REFLEX`) counts at once. The log says
+frame heaps and the thread that draws to the one that feeds the card. The setting `reflex` (off, on, boost; `HUSTLER_REFLEX`) counts at once; while DLSS
+frame generation makes pictures it is on at least, as NVIDIA requires (the log says so). With Reflex through the driver, NVIDIA's PC Latency Stats
+(`pclstats.rs`: its ETW provider and the `PC_Latency_Stats_Ping` message, answered with Reflex's ping marker) let NVIDIA's overlay, FrameView and
+PresentMon read the game's latency. The log says
 how often and how long the driver slept, and how many presents had a tick's number.
 What the player wants of the finished picture stands in `laid.rs`, and the same draw does it. `exposure` multiplies the light of the engine's picture, on a
 screen in HDR in nits, on another one with a gamma of 2.2; the interface and the panels stay as they are. `hud_scale` and `hud_placement` are for the radar: the
@@ -815,8 +834,40 @@ the card (INT8 on RX 6000 and 7000 with AMD's 4.1 library, FP8 on RX 9000; FSR 3
 
 Ray Reconstruction wants `nvngx_dlssd.dll` beside `nvngx_dlss.dll`. It needs the surfaces' colours, normals and roughness, how far mirrored light
 went, and the camera; all of those are the engine's, found by the formats of its targets and by a few of its programs. What is not found is said once
-(`Ray Reconstruction: a picture without it`), and DLSS makes that picture alone. It can be switched while the game runs, but the engine's own two
-filters of mirrored light are only left off if it is on at the start; without it their work is then missing until the next start.
+(`Ray Reconstruction: a picture without it`), and DLSS makes that picture alone. It can be switched while the game runs. The engine's own two
+filters of mirrored light are left off only if it is on at the start; then they follow it (`merged_title::reflections`, Beer RR's stubs): given up
+after 30 refusals, or turned off in the menu, the engine filters mirrored light itself again from its next reset, and turned on again leaves it to
+the model; the log says whether the engine's settings took it. `LARP_RR_RAW=1` (off: a picture change) takes all seven of Beer RR's places: every
+reflection traced on the full grid, none from the screen, no history of the engine's own. While they are in place the setting `reflection_quality` is
+ultra for the run (`settings/mod.rs`, as vodka): below Ultra the engine traces only a part of the pixels each frame and its filters and history fill in
+the rest, which raw reflections leave out.
+
+AMD FSR Ray Regeneration (`rayregen.rs`, `rayregen_pass.rs`, `rayregen_sign.rs`, `shaders/rayregen.hlsl`; from larp picks110): the F10 row
+`fsr_ray_regen` (off by default: a picture change), on an RX 9000 (RDNA 4) with FSR upscaling. AMD's `amd_fidelityfx_denoiser_dx12.dll` (FidelityFX SDK
+v2.4.0, Ray Regeneration 1.2.1) beside the loader in `fsr` is loaded before the loader, and only when it and the loader are signed by Advanced Micro
+Devices; on any other card (`LARP_FSR_RAY_REGEN` unset or `auto`) nothing of it is looked at, loaded or asked, and FSR runs as without it. At the
+engine's FSR call, on the same list of ours: Ray Reconstruction's guides and camera (`rr.rs`), a prepass of ours that splits the picture into an
+indirect diffuse and an indirect specular signal by albedo and roughness, divided by the albedos, in FSR's exposure-normalised units, with linear
+depth, movement with the still-reprojection depth delta and AMD's octahedral normals; AMD's denoiser on the two signals, then a barrier on every
+unordered access; a compose pass that multiplies the albedos back and adds what went around (the reactive mask's transparencies, the sky); FSR takes
+the composed picture in the place of the engine's. A picture without what it needs is FSR's of the engine's own; three refusals in a row turn it off
+until the row is turned off and on. While it runs the engine's own reflection filters stand down as for Ray Reconstruction, and come back when it
+stops. Untested on an RX 9000 here: the log's `FSR Ray Regeneration:` lines say how it goes.
+
+Three more of vodka's inputs for Ray Reconstruction, each asked for (off: none has been seen on a card yet; vodka has them on with it):
+
+* `LARP_RR_WATER=1` (`rr_water.rs`): the engine draws water after its G-buffer, so the guides had the ground below it. Right behind the engine's
+  water ray prepass (`049459e0c78e0d50`, `11276d0c8bbe180a`, on the graphics queue) what it read, the water's surface and depth, is copied in a
+  list of ours beside it, with a turn; the next picture lays it over the guides where it is in front (no colour of its own, 0.02 head on, its normal
+  and roughness, its mirrored light's distance unknown). Water of another turn, of another view's size or of a frame with two views is left out.
+* `LARP_RR_SPECULAR_MOTION=1` (`rr_motion.rs`): `GBuffer.SpecularMvec`, how what smooth surfaces mirror moved, from the guides, the picture's depth
+  and movements and the camera of the picture before (only where Ray Reconstruction made that one and nothing was reset); rough surfaces, glass,
+  surfaces that move themselves and what is not known keep the engine's movement.
+* `LARP_DLSS_MASK_COMBINE=1` (`rr_glass.rs`, with `LARP_UPSCALER_MASKS=1`): Ray Reconstruction's bias mask is the larger of the engine's reactive and
+  transparency masks, so glass does not keep the history of what it mirrored.
+
+`LARP_RR_SANITIZE_COLOR=1` (`rr_color.rs`, off; larp-more-better has it on): Ray Reconstruction reads a copy of the engine's picture with each NaN,
+infinity or negative value nought and the rest at most 65000, so none stays in its history and spreads.
 
 ## XeSS frame generation
 
@@ -905,6 +956,10 @@ then. The player's own `nvngx_latewarp.dll`, version 310, does it; it is looked 
 * The interface and the panels are laid over it afterwards and stay where they are. At 3840x2160 the engine draws its interface into the picture: there it turns too.
 * With DLSS frame generation the engine's picture is turned before the others are made from it, only about the eye, and `warp_field.hlsl` writes for DLSS where
   everything went. If DLSS refuses that, pictures of that size are not turned any more.
+* Where the library cannot be had (no RTX card, no DLSS, no copy of it: AMD cards), `warp/own.rs` turns the picture with a program of ours,
+  `warp_own.hlsl` (after larp-more-better v0.6.0, as larp 155x ran it): about the camera's eye, the same at every depth, and the strip a turn brings in
+  mirrored and softened. Not with frame generation. `LARP_FRAME_WARP_OWN=1` uses it on an RTX card too, `0` never. It needs one of our upscalers
+  (DLSS, FSR, XeSS), which give the frame's camera; the log says `our own program turns the pictures now` at the first.
 
 `HUSTLER_FRAME_WARP_...`, for trying: `WITH_FG=0` (not with generated pictures), `FG_FIELD=0` (DLSS is not told), `EDGE_PAD=<0 to 256>`, `ORBIT` and `PITCH` (the
 camera behind a person moves as it turns), `INPUT_DELAY_MS`, `TRACE=1` (every turn in the log). The log says `Frame Warp: turns the pictures now` at the
@@ -913,7 +968,7 @@ first one, and with the figures how many there were and how it stands. Nobody ha
 ## Not done yet
 
 * larp's Frame Warp for AMD cards (its own compute passes): Frame Warp is NVIDIA's library alone.
-* DittoSR's frame generation, larp's camera-cut guard for resets (`LARP_FG_RESET_GUARD`), Beer RR (raw reflections for Ray Reconstruction).
+* DittoSR's frame generation, larp's camera-cut guard for resets (`LARP_FG_RESET_GUARD`), Beer RR's own passes for raw reflections (its title half is `LARP_RR_RAW`).
 * HDR and Reflex are there, but only their parts are tested: nobody has yet seen the game run with them.
 * What the classic program tells Ray Reconstruction besides: water, glass, how mirrored things move, colours before what is seen through.
 * HDR on a screen that has it: only the shader is tested, and the engine is told that there is none.

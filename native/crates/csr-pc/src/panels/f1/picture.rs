@@ -163,27 +163,45 @@ fn apply(s: &mut State, set: &Set) {
     }
 }
 
-/// The preset shown but not applied yet (left and right on the row), by
-/// its index in the row's values.
-static PENDING: Mutex<Option<usize>> = Mutex::new(None);
+/// The preset shown but not applied yet (left and right on a preset row):
+/// the row (its index in `STARTS`) and the preset's index in its values.
+static PENDING: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
-pub(super) fn pending() -> Option<usize> {
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner())
+/// The preset shown but not applied yet on start row `i`.
+fn pending_of(i: usize) -> Option<usize> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).filter(|&(row, _)| row == i).map(|(_, at)| at)
 }
 
+fn set_pending_of(i: usize, to: Option<usize>) {
+    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = to.map(|at| (i, at));
+}
+
+/// PRESETS's preset shown but not applied yet.
+pub(super) fn pending() -> Option<usize> {
+    extra::start(PRESET).and_then(pending_of)
+}
+
+/// PRESETS's preset shown (none: no preset row shows one).
 pub(super) fn set_pending(to: Option<usize>) {
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = to;
+    match (to, extra::start(PRESET)) {
+        (Some(_), Some(i)) => set_pending_of(i, to),
+        _ => *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = None,
+    }
 }
 
 /// The row's value (an index into its values) for start row `i`: for
 /// PRESETS the preset shown, else the one applied while all of its rows
 /// still hold (else CUSTOM); for any other row its kept value.
 pub(super) fn current(s: &State, i: usize) -> usize {
-    if STARTS[i].key != PRESET {
+    if !is_preset(i) {
         return extra::current(s, i);
     }
-    if let Some(p) = pending() {
+    if let Some(p) = pending_of(i) {
         return p;
+    }
+    // The device presets' row: the one last applied (as larp's row, it is not looked at again).
+    if STARTS[i].key == super::presets::ROW {
+        return extra::current(s, i);
     }
     let kept = extra::current(s, i);
     let Some((_, preset)) = STARTS[i].values.get(kept).and_then(|(v, _)| PRESETS.iter().find(|(n, _)| n == v)) else {
@@ -192,23 +210,27 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     if preset.sets().iter().all(|set| holds(s, set) != Some(false)) { kept } else { 0 }
 }
 
-/// Whether start row `i` is PRESETS.
+/// Whether start row `i` is a preset row: PRESETS, or the device presets' (`super::presets`).
 pub(super) fn is_preset(i: usize) -> bool {
-    STARTS[i].key == PRESET
+    STARTS[i].key == PRESET || STARTS[i].key == super::presets::ROW
 }
 
-/// Left or right on PRESETS: the preset before or after the one shown,
+/// Left or right on a preset row: the preset before or after the one shown,
 /// not applied yet. Its note asks for Enter.
 pub(super) fn step_preset(s: &mut State, i: usize, back: bool) {
     let n = STARTS[i].values.len();
     let now = current(s, i);
-    set_pending(Some(if back { (now + n - 1) % n } else { (now + 1) % n }));
+    set_pending_of(i, Some(if back { (now + n - 1) % n } else { (now + 1) % n }));
     s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.start.picture_preset.ask").to_owned());
 }
 
-/// Enter on PRESETS: the preset shown is applied (CUSTOM: nothing changes).
+/// Enter on a preset row: the preset shown is applied (CUSTOM: nothing changes; the device presets' none: a note asks for one).
 pub(super) fn apply_preset(s: &mut State, i: usize, at: usize) {
     set_pending(None);
+    if STARTS[i].key == super::presets::ROW {
+        super::presets::apply_at(s, i, at);
+        return;
+    }
     let Some(&(name, _)) = STARTS[i].values.get(at) else { return };
     extra::set(s, i, at);
     let Some((_, preset)) = PRESETS.iter().find(|(n, _)| *n == name) else {
@@ -221,7 +243,7 @@ pub(super) fn apply_preset(s: &mut State, i: usize, at: usize) {
     s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.start.picture_preset.done").to_owned());
 }
 
-/// Space on PRESETS: the preset shown goes back to the one in use.
+/// Space on a preset row: the preset shown goes back to the one in use.
 pub(super) fn reset_preset(s: &mut State) {
     set_pending(None);
     s.menu.note = None;
@@ -239,7 +261,7 @@ pub(super) fn after_set(key: &str, value: &str) {
 
 /// Whether start row `key` acts at once (no "at the next start" note).
 pub(super) fn live(key: &str) -> bool {
-    matches!(key, "sharpener" | "mip_bias" | "picture_preset")
+    matches!(key, "sharpener" | "mip_bias" | "picture_preset" | "preset")
 }
 
 /// The name a start row's value is shown by: for the GPU row's cards, the

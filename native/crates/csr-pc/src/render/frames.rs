@@ -28,7 +28,42 @@ pub(crate) fn most() -> Option<u32> {
     if super::idle::rests() {
         return Some(super::idle::RATE);
     }
-    Some(MOST.load(Relaxed)).filter(|&n| n > 0)
+    let most = Some(MOST.load(Relaxed)).filter(|&n| n > 0);
+    match BACKGROUND.load(Relaxed) {
+        0 => most,
+        behind => behind_cap(most, behind, in_front()),
+    }
+}
+
+/// The `background_fps` row: at most so many frames a second while the game's window is not in front (0: as in front). From larp
+/// (larp-gpu `frame.rs` `set_background_fps`, picks155x, GPL-3.0-or-later), after larp-more-better's `LARP_UNFOCUSED_FPS`.
+static BACKGROUND: AtomicU32 = AtomicU32::new(0);
+/// Whether the window was in front when last looked at, for the log.
+static WAS_IN_FRONT: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_background(fps: u32) {
+    let fps = fps.min(1000);
+    if BACKGROUND.swap(fps, Relaxed) != fps {
+        tracing::info!("frame rate: {}", if fps == 0 { "no cap of its own behind other windows".to_owned() } else { format!("at most {fps} a second behind other windows") });
+    }
+}
+
+/// The cap of [`most`] with `behind` set: in front `most`, behind the lower of the two.
+fn behind_cap(most: Option<u32>, behind: u32, in_front: bool) -> Option<u32> {
+    if in_front { most } else { Some(most.map_or(behind, |m| m.min(behind))) }
+}
+
+/// Whether the game's window is the one in front (no window yet: in front, so nothing is capped before one shows). Looked at only while
+/// `background_fps` is set.
+fn in_front() -> bool {
+    let Some(ours) = crate::system::window::handle() else { return true };
+    // SAFETY: a plain question.
+    let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let now = front as usize == ours;
+    if WAS_IN_FRONT.swap(now, Relaxed) != now {
+        tracing::info!("frame rate: the window is {}", if now { "in front: the cap as set" } else { "behind another: the background cap" });
+    }
+    now
 }
 
 /// All draws since the start, up to the frame that ended last.
@@ -149,6 +184,7 @@ pub(super) fn shown() {
         let all = with_generated().map_or(String::new(), |n| format!("; {n} fps with generated ones"));
         tracing::info!("{past}{all}{}", memory.map_or(String::new(), |memory| format!("; {}", super::card::memory_line(memory))));
         slow.iter().for_each(|long| tracing::info!("{long}"));
+        super::frame_times::written(SHOWN.back().take(past.frames as usize)); // csr: LARP_FRAME_TIMES
         let mut times: Vec<_> = SHOWN.back().take(past.frames as usize).map(ms).collect();
         crate::session::figures(&mut times, past.gone, past.draws, memory);
     }
@@ -267,6 +303,17 @@ impl Rate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_background_cap_only_lowers_the_cap_and_only_behind() {
+        // In front: the cap as set, none or some.
+        assert_eq!(behind_cap(None, 10, true), None);
+        assert_eq!(behind_cap(Some(60), 10, true), Some(60));
+        // Behind: the lower of the two; none set is no cap, so the background's.
+        assert_eq!(behind_cap(None, 10, false), Some(10));
+        assert_eq!(behind_cap(Some(60), 10, false), Some(10));
+        assert_eq!(behind_cap(Some(5), 30, false), Some(5));
+    }
 
     #[test]
     fn the_rate_is_said_every_few_seconds_with_the_longest_frame() {

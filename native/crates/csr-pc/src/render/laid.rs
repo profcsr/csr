@@ -50,6 +50,22 @@ pub(crate) fn set_lift(lift: f32) {
     LIFT.store(if lift.is_finite() { lift.clamp(0.0, 0.3) } else { 0.0 }.to_bits(), Relaxed);
 }
 
+/// How much of the yellow cast is taken out of the picture, the bits of it (`yellow_cast`, 0 to 1; 0: none, the default).
+static YELLOW: AtomicU32 = AtomicU32::new(0);
+
+/// 0 (none) to 1. (vodka 0.9.0 #3069, GPL-3.0-or-later.)
+pub(crate) fn set_yellow(part: f32) {
+    YELLOW.store(if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 }.to_bits(), Relaxed);
+}
+
+/// How strong the picture's colours are, the bits of it (`colour_strength`, 0 to 2; 1: as they are, the default).
+static STRENGTH: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// 0 (grey) to 2; 1 as they are. (After Nerr 7.0's colour controls, GPL-3.0-or-later.)
+pub(crate) fn set_strength(part: f32) {
+    STRENGTH.store(if part.is_finite() { part.clamp(0.0, 2.0) } else { 1.0 }.to_bits(), Relaxed);
+}
+
 /// All of it, as it is for one present.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Wanted {
@@ -60,6 +76,8 @@ pub(super) struct Wanted {
     /// There is a radar.
     pub(super) radar: bool,
     pub(super) lift: f32,
+    pub(super) yellow: f32,
+    pub(super) strength: f32,
 }
 
 impl Wanted {
@@ -72,6 +90,8 @@ impl Wanted {
             scale: f32::from_bits(RADAR.load(Relaxed)),
             at_edge: AT_EDGE.load(Relaxed),
             lift: f32::from_bits(LIFT.load(Relaxed)),
+            yellow: f32::from_bits(YELLOW.load(Relaxed)),
+            strength: f32::from_bits(STRENGTH.load(Relaxed)),
             radar: drew != 0 && frames::so_far() <= drew + LATELY,
         }
     }
@@ -99,7 +119,7 @@ mod tests {
 
     #[test]
     fn the_radar_moves_only_if_it_is_there_and_somebody_wants_it() {
-        let w = |scale, at_edge, radar| Wanted { exposure: 0.0, lift: 0.0, scale, at_edge, radar };
+        let w = |scale, at_edge, radar| Wanted { exposure: 0.0, lift: 0.0, yellow: 0.0, strength: 1.0, scale, at_edge, radar };
         let (own, usual, ultra) = ([3840, 2160], [2560, 1440], [3440, 1440]);
         assert_eq!(w(1.0, false, true).places(usual, own), [1.0, 0.0, 0.0]);
         assert_eq!(w(1.0, true, true).places(usual, own), [1.0, 0.0, 0.0], "the edges are the same");

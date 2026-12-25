@@ -33,6 +33,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | --- | --- | --- |
 | Presets | menu `picture_preset` | nat-menu |
 | Performance preset | menu `graphics_preset` | nat-menu |
+| Device presets (Series S, Xbox Series X, PS5 Pro, High-End PC, Low-End 6 GB; on confirm only) | menu `preset` | works |
 
 ### Output
 
@@ -233,11 +234,10 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Video memory limit | menu `card_budget` | works (`rows::set`, at once): `HUSTLER_CARD_BUDGET_MB`, `render/limit.rs`. Without a value: what Windows gives |
 | Streaming budget | menu `stream_budget` | nat-menu (the native program reads `HUSTLER_STREAM_BUDGET_MB` at its start; the row has to hand it over) |
 | NVIDIA shader heap | NVIDIA driver profile | can be read (`rows::shader_heap`); every start asks the driver for 1 GiB if it is less (`render/driver_profile.rs`). A row that writes it is open |
-| REBAR MEMORY | menu `rebar` | always so, nothing to change: the renderer writes into the card's memory directly and has no other way |
+| REBAR MEMORY | menu `rebar` | works at the next start (`base::begin` hands it to `HUSTLER_GPU_UPLOAD`): off runs as without Resizable BAR (`render/cvv.rs`, as `LARP_NO_REBAR=1`) |
 | REVERSE REBAR | menu `rrb` | works (`rows::set`, at once): `HUSTLER_RRB`. Textures of the files the card has no room for lie in the PC's memory |
 | NVAPI CPU-Visible VRAM (CVV) | `nvapi_cvv` | nobody |
 | NVIDIA shader heap | NVIDIA driver profile | nobody |
-| REBAR MEMORY | menu `rebar` | nobody |
 | REVERSE REBAR | menu `rrb` | nobody |
 | NVAPI CPU-Visible VRAM (CVV) | `nvapi_cvv` | nat-hud |
 
@@ -581,3 +581,80 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Live scene window in the menu | the overlay's hole over the game | nat-menu |
 | Move the menu (Ctrl + arrows, View + cross), left or right column | menu `menu_position` | nat-menu |
 | 12 languages | `locales/*.json` | nat-menu (the texts are the classic program's files; the native program has no language code yet) |
+
+## Switch rows (csr)
+
+Rows of the menu's own file that hand a switch over at the next start (`panels/f1/base/begin.rs`; `reshade` and `window_place`
+before the rest, as their parts begin first). The first value leaves the variable unset (the switch's own default); a variable
+set outside wins. Both looks have each row (`panels/csr/layout.rs`, `panels/f1/look.rs`); F10's classic panel has them on its pages.
+
+| Row | Key | Variable | Tab / section |
+| --- | --- | --- | --- |
+| TAA off with upscalers | menu `allow_taa_off` | `LARP_ALLOW_TAA_OFF` | Upscaling / Detail |
+| Hold texture bias at 0 | menu `mip_bias_floor` | `LARP_MIP_BIAS_FLOOR` | Upscaling / Detail |
+| Tree distance fix | menu `tree_fix` | `LARP_TREE_FIX` | Upscaling / Detail |
+| Point-mip anisotropic samplers | menu `sampler_point_mip_aniso` | `LARP_SAMPLER_POINT_MIP_ANISO` | Upscaling / Detail |
+| Distant windows fix | menu `window_fence` | `LARP_WINDOW_FENCE` | Upscaling / Detail |
+| RT denoiser preset | menu `rt_ultra` | `LARP_RT_ULTRA` | Upscaling / Ray tracing |
+| RT: finer screen reflections | menu `rt_experimental` | `LARP_RT_EXPERIMENTAL` | Upscaling / Ray tracing |
+| Ultra reflection tile fix | menu `reflection_tiles` | `LARP_REFLECTION_TILES` | Upscaling / Ray tracing |
+| Ultra reflection grid fix | menu `ultra_reflection_upscale` | `LARP_ULTRA_REFLECTION_UPSCALE` | Upscaling / Ray tracing |
+| Ultra GI probe atlas | menu `ultra_probe_atlas` | `LARP_ULTRA_PROBE_ATLAS` | Upscaling / Ray tracing |
+| RR: water guides | menu `rr_water` | `LARP_RR_WATER` | Upscaling / Upscaler |
+| RR: mirror motion | menu `rr_specular_motion` | `LARP_RR_SPECULAR_MOTION` | Upscaling / Upscaler |
+| RR: clean colour input | menu `rr_sanitize_color` | `LARP_RR_SANITIZE_COLOR` | Upscaling / Upscaler |
+| RR: glass mask | menu `dlss_mask_combine` | `LARP_DLSS_MASK_COMBINE` | Upscaling / Upscaler |
+| DLSS jitter floor | menu `dlss_jitter_floor` | `LARP_DLSS_JITTER_FLOOR` | Upscaling / Upscaler |
+| Keep DLSS SR ready | menu `dlss_keep_sr` | `LARP_DLSS_KEEP_SR` | Upscaling / Upscaler |
+| Screen | menu `monitor` | `LARP_MONITOR` | Display / Output |
+| Keep the window's place | menu `window_place` | `LARP_WINDOW_PLACE` | Display / Output |
+| HDR start refresh | menu `hdr_refresh` | `LARP_HDR_REFRESH` | Display / HDR |
+| ReShade | menu `reshade` | `LARP_RESHADE` | Display / Screen effects |
+| Rain sky | menu `rain_sky` | `LARP_WEATHER_RAIN_SKY` | Display / Weather |
+| More seasonal rain | menu `rain_linear` | `LARP_WEATHER_RAIN_LINEAR` | Display / Weather |
+| Exit Game in the pause menu | menu `exit_game` | `LARP_EXIT_GAME` | Display / Start |
+| Keep AMD clocks up | menu `gpu_awake_light` | `LARP_GPU_AWAKE_LIGHT` | Display / Power |
+| Sound threads: Pro Audio | menu `audio_mmcss` | `LARP_AUDIO_MMCSS` | Display / Sound |
+| Menu keys | menu `menu_keys` | `LARP_MENU_KEYS` | Display / Menu |
+| Performance panel key | menu `overlay_key` | `LARP_OVERLAY_KEY` | HUD and stats / Performance panels |
+| Frame warp: our own program | menu `frame_warp_own` | `LARP_FRAME_WARP_OWN` | Frames / Frame generation |
+| FG: keep history on resets | menu `fg_reset_guard` | `LARP_FG_RESET_GUARD` | Frames / Frame generation |
+| Frame limiter: timer waits | menu `frame_waitable_timer` | `LARP_FRAME_WAITABLE_TIMER` | Frames / Latency |
+| Take the mouse back from overlays | menu `mouse_reclaim` | `LARP_MOUSE_RECLAIM` | Controls / Input |
+| No input method in the game | menu `ime_detach` | `LARP_IME_DETACH` | Controls / Input |
+| Quick controller presses | menu `pad_taps` | `LARP_PAD_TAPS` | Controls / Controller |
+| Unused texture limit | menu `kept_mib` | `LARP_PC_RENDER_KEPT_MIB` | Memory / Textures |
+| Unused textures go after | menu `kept_seconds` | `LARP_PC_RENDER_KEPT_SECONDS` | Memory / Textures |
+| Texture detail at speed | menu `stream_speed_rule` | `LARP_STREAM_SPEED_RULE` | Memory / Textures |
+| Hair shadow fix | menu `hair_shadow_fix` | `LARP_HAIR_SHADOW_FIX` | Lighting / Picture |
+| 16-bit depth bias | menu `d16_bias` | `LARP_D16_BIAS` | Lighting / Picture |
+| Frame batch guard | menu `frame_batch_guard` | `LARP_FRAME_BATCH_GUARD` | Advanced (for tests) / Fixes of the game's code |
+| Motion node lock guard | menu `node_lock_pair` | `LARP_NODE_LOCK_PAIR` | Advanced (for tests) / Fixes of the game's code |
+| Motion node lock watch | menu `node_wait_s` | `LARP_NODE_WAIT_S` | Advanced (for tests) / Fixes of the game's code |
+| Stall report after | menu `stall_s` | `LARP_STALL_S` | Advanced (for tests) / Fixes of the game's code |
+| Removed card check | menu `stall_removed_check` | `LARP_STALL_REMOVED_CHECK` | Advanced (for tests) / Fixes of the game's code |
+| Full pool guard | menu `pool_full_guard` | `LARP_POOL_FULL_GUARD` | Advanced (for tests) / Fixes of the game's code |
+| Pack entry type guard | menu `entry_type_guard` | `LARP_ENTRY_TYPE_GUARD` | Advanced (for tests) / Fixes of the game's code |
+| Scene queue room | menu `scene_queue_room` | `LARP_SCENE_QUEUE_ROOM` | Advanced (for tests) / Fixes of the game's code |
+| Game watchdog | menu `title_watchdog` | `LARP_TITLE_WATCHDOG` | Advanced (for tests) / Fixes of the game's code |
+| Load race guards | menu `title_guards` | `LARP_TITLE_GUARDS` | Advanced (for tests) / Fixes of the game's code |
+| View finish guard | menu `view_finish_guard` | `LARP_VIEW_FINISH_GUARD` | Advanced (for tests) / Fixes of the game's code |
+| Full-size water reflections fix | menu `water_full_record` | `LARP_WATER_FULL_RECORD` | Advanced (for tests) / Fixes of the game's code |
+| Job pool log | menu `jobpool_log` | `LARP_JOBPOOL_LOG` | Advanced (for tests) / Diagnostics |
+| Job pool size | menu `jobpool_scale` | `LARP_JOBPOOL_SCALE` | Advanced (for tests) / Diagnostics |
+| Loading hand-over | menu `load_hand_over` | `LARP_LOAD_HAND_OVER` | Advanced (for tests) / Diagnostics |
+| Loading poll wait | menu `load_poll_us` | `LARP_LOAD_POLL_US` | Advanced (for tests) / Diagnostics |
+| Audio pacer timer | menu `audio_pacer_hires` | `LARP_AUDIO_PACER_HIRES` | Advanced (for tests) / Diagnostics |
+| Reading threads' memory priority | menu `dstorage_memprio` | `LARP_DSTORAGE_MEMPRIO` | Advanced (for tests) / Diagnostics |
+| Urgent read shield | menu `dstorage_shield` | `LARP_DSTORAGE_SHIELD` | Advanced (for tests) / Diagnostics |
+| Driver background work | menu `d3d12_bg_mode` | `LARP_D3D12_BG_MODE` | Advanced (for tests) / Diagnostics |
+| Driver shader cache trim | menu `driver_cache_trim` | `LARP_DRIVER_CACHE_TRIM` | Advanced (for tests) / Diagnostics |
+| Frame times file | menu `frame_times` | `LARP_FRAME_TIMES` | Advanced (for tests) / Diagnostics |
+| Seasonal rain exponent | menu `rain_linear_exp` | `LARP_WEATHER_RAIN_LINEAR_EXP` | Advanced (for tests) / Diagnostics |
+| Ray Regeneration: signal split | menu `ray_regen_split` | `LARP_FSR_RAY_REGEN_SPLIT` | Advanced (for tests) / Diagnostics |
+| Ray Regeneration: stability | menu `ray_regen_stability` | `LARP_FSR_RAY_REGEN_STABILITY` | Advanced (for tests) / Diagnostics |
+| Ray Regeneration: max radiance | menu `ray_regen_max_radiance` | `LARP_FSR_RAY_REGEN_MAX_RADIANCE` | Advanced (for tests) / Diagnostics |
+| Ray Regeneration: diffuse hit distance | menu `ray_regen_diffuse_hit` | `LARP_FSR_RAY_REGEN_DIFFUSE_HIT` | Advanced (for tests) / Diagnostics |
+| Ray Regeneration: bypass weight | menu `ray_regen_bypass` | `LARP_FSR_RAY_REGEN_BYPASS` | Advanced (for tests) / Diagnostics |
+| Ray Regeneration: validation | menu `ray_regen_validation` | `LARP_FSR_RAY_REGEN_VALIDATION` | Advanced (for tests) / Diagnostics |
+| Raw reflections | menu `rr_raw` | `LARP_RR_RAW` | Upscaling / Upscaler |

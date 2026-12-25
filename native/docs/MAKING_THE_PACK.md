@@ -112,6 +112,16 @@ The player's pack is made by our translator (`tools/pack/crates/csr-translator`)
 starter (`tools/starter`, `csr-starter prepare`), which links the same crate and makes the same pack with the same key (`render.pack.key`): every
 program translated, no loop cap (gate G4), the group base for dispatches past 65,535 groups in x, `LARP_KILLS_GO_ON=all` for `amd-64-rdna2`.
 
+Switches of our translator that change programs are in the pack's key when set (`csr_translator::SWITCHES`), so a pack made without them is
+stale with them. The rules for reflections traced at full resolution (`global_illumination_quality` ultra, which no console runs; at the
+console's half resolution each runs the title's code, `tests/reflections_full_res.rs`):
+
+| Switch | Default | What |
+|---|---|---|
+| `LARP_REFLECTION_FULL_RES` | on | the temporal resolves' cache of texels 16 entries a column (no dark lines every 8 render pixels on reflective surfaces) and the spatial filters run for every tile, each texel stored at its pixel (no stale right and lower halves); `0` leaves the title's code. |
+| `LARP_WATER_FULL_RES` | on | the water reflections' second resolve (`9a33a94e28209a2f`) at full resolution: four groups a tile, the history candidates whole, each pixel stored once; the renderer runs it from the record the title fills then (`LARP_WATER_FULL_RECORD`, `docs/SWITCHES.md`). `0` leaves the title's code. |
+| `LARP_SHADOW_ATLAS_LAYOUT` | off | `1`: the local RT shadows' atlas (`rt_local_shadows` medium and above, above the console's) stored and read as `value << 2 \| class` by all nine of its programs (two by code rules, seven in the lowering), so the tiled lighting no longer lights fully shadowed pixels at 192/255 (blocky 16x16 shadows around local lights). A picture change: compare with console footage first. |
+
 The reference maker below, `crates/csr-refpack` (`make-pack <the game's folder> <render.pack> [--check] [--against <a pack>]`), is for comparing
 only: its converter `csr-shader` cuts loops short (pixel 128, vertex and mesh 256, compute 4,096 passes) and has none of our fixes. Nothing of a
 release runs it.

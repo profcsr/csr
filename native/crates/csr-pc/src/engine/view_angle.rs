@@ -33,6 +33,11 @@ pub fn set(angle: Option<f32>) {
     ASKED.store(angle.unwrap_or(0.0).to_bits(), Ordering::Release);
 }
 
+/// Whether the first-person angle is chosen (then it has the first-person views: [`super::view_fov`]).
+pub fn asked() -> bool {
+    f32::from_bits(ASKED.load(Ordering::Acquire)) > 0.0
+}
+
 fn trace_lens() -> bool {
     static TRACE: OnceLock<bool> = OnceLock::new();
     *TRACE.get_or_init(|| std::env::var("HUSTLER_TRACE_FOV").as_deref() == Ok("1"))

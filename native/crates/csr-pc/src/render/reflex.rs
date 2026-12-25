@@ -69,6 +69,8 @@ enum Kind {
     SubmitEnd = 3,
     PresentStart = 4,
     PresentEnd = 5,
+    /// NVIDIA's overlay asked for the latency of the frame in flight ([`window_message`]).
+    PcLatencyPing = 8,
 }
 
 struct Api {
@@ -111,8 +113,22 @@ fn mode(value: Option<f64>) -> u8 {
     }
 }
 
+/// The mode the driver is to be in: the setting's, and at least on while DLSS frame generation is to make pictures, which NVIDIA requires of
+/// it (vodka v0.9.2: "DLSS Frame Generation turns Reflex on when it is set to off", GPL-3.0-or-later). Only DLSS's, which only NVIDIA's cards have.
+fn wanted(setting: u8, dlss_generates: bool) -> u8 {
+    if dlss_generates { setting.max(ON) } else { setting }
+}
+
+/// DLSS frame generation is to make pictures, as the last tick found ([`ticking`], away from the renderer's locks).
+static DLSS_GENERATES: AtomicBool = AtomicBool::new(false);
+
 fn api() -> Option<&'static Api> {
-    let wanted = WANTED.load(Relaxed);
+    static RAISED: AtomicBool = AtomicBool::new(false);
+    let setting = WANTED.load(Relaxed);
+    let wanted = wanted(setting, DLSS_GENERATES.load(Relaxed));
+    if RAISED.swap(wanted != setting, Relaxed) != (wanted != setting) {
+        tracing::info!("Reflex: {}", if wanted != setting { "on while DLSS frame generation makes pictures (it needs it)" } else { "as the setting says again" });
+    }
     if GIVEN.load(Acquire) != wanted {
         give(wanted);
     }
@@ -153,6 +169,9 @@ fn give(wanted: u8) {
                 tracing::warn!("Reflex: the driver refuses the low latency mode: {answer}");
             } else {
                 tracing::info!("Reflex: low latency mode {}", if boost { "on, with boost" } else if on { "on" } else { "off" });
+            }
+            if on && answer == 0 {
+                super::pclstats::init();
             }
             on && answer == 0
         }
@@ -293,6 +312,23 @@ fn mark(to: To, frame: u64, kind: Kind) {
     // SAFETY: the renderer's device, and a structure of the version it names.
     let answer = unsafe { (api.marker)(api.device as *mut c_void, &mut marker) };
     COUNTS[5].fetch_add((answer != 0).into(), Relaxed);
+    super::pclstats::marker(kind as u32, frame);
+}
+
+/// A message of the game's window: the ping of PC Latency Stats ([`super::pclstats`]) is answered with Reflex's ping marker of the frame in
+/// flight, so NVIDIA's overlay reads the game's latency. Any other message, or Reflex not through the driver, returns at once.
+pub(crate) fn window_message(message: u32) {
+    let ping = super::pclstats::ping_message();
+    if ping == 0 || message != ping || !ACTIVE.load(Relaxed) || super::xefg::carries() {
+        return;
+    }
+    let frame = match TICK.load(Relaxed) {
+        0 => LAST.load(Relaxed),
+        tick => tick,
+    };
+    if let (Some(Ok(api)), true) = (API.get(), frame != 0) {
+        mark(To::Driver(api), frame, Kind::PcLatencyPing);
+    }
 }
 
 fn slept(us: u64) {
@@ -436,6 +472,7 @@ extern "system" fn ticking(state: usize) -> usize {
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(TICKING.load(Acquire)) };
     // (AMD's Anti-Lag 2, where it is asked for: its hold right before the pads are read, as Reflex's.)
     super::antilag::tick_start();
+    DLSS_GENERATES.store(WANTED.load(Relaxed) == OFF && super::generate::dlss_wanted(), Relaxed);
     tick_begins();
     let done = original(state);
     tick_ends();
@@ -448,6 +485,8 @@ extern "system" fn posting(token: u64) -> u64 {
     // SAFETY: as above.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POSTING.load(Acquire)) };
     super::upscaler::frame_begins();
+    super::bgmode::frame_begins();
+    crate::engine::rt_tune::frame();
     let built = BUILT.swap(0, Relaxed);
     if token == 0 && numbered() {
         submitting().post(built);
@@ -482,6 +521,12 @@ mod tests {
     #[test]
     fn the_setting_has_three_values_and_is_on_by_itself() {
         assert_eq!([None, Some(0.0), Some(1.0), Some(2.0)].map(mode), [ON, OFF, ON, BOOST]);
+    }
+
+    #[test]
+    fn dlss_frame_generation_has_it_on() {
+        assert_eq!([OFF, ON, BOOST].map(|s| wanted(s, true)), [ON, ON, BOOST]);
+        assert_eq!([OFF, ON, BOOST].map(|s| wanted(s, false)), [OFF, ON, BOOST]);
     }
 
     #[test]

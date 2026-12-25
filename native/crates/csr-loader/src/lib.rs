@@ -29,6 +29,7 @@ mod parachute_guard;
 mod script_null;
 mod script_end; // csr
 mod entity_guard; // csr
+mod frame_batch_take; // csr
 mod detour;
 pub mod ps5_rumble;
 pub mod vehicle_notch;
@@ -47,7 +48,7 @@ mod tls_watch;
 mod windows;
 
 pub use crash::{
-    before_a_crash_ends_it, step_over_checks, locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
+    before_a_crash_ends_it, crashes_folder, step_over_checks, locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
     report_unhandled_crashes, tell_about_memory,
 };
 pub use parachute_guard::enable_parachute_guard;
@@ -58,7 +59,7 @@ pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, re
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
-pub use hooks::watchdog_heartbeat;
+pub use hooks::{known_ends_in, quiet_watchdog, watchdog_heartbeat}; // csr: known_ends_in, quiet_watchdog
 pub use resolve::{ImportResolver, Provenance, Resolution};
 pub use stacks::{Thread, dump_stacks, dump_stacks_on_schedule};
 pub use threads::disable_thread_calls;

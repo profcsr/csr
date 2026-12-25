@@ -90,6 +90,13 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     for (page, row, why) in look::dim_rows(state().as_ref().unwrap()) {
         println!("dim: {page} / {row}: {why}");
     }
+    // (The rows that hand a switch over at the next start are never dim: each reaches its variable, `base::begin`.)
+    let dim: Vec<String> = look::dim_rows(state().as_ref().unwrap()).into_iter().map(|(_, row, _)| row).collect();
+    for o in extra::STARTS.iter().filter(|o| base::begin::has(o.key)) {
+        let key = format!("look.start.{}.label", o.key);
+        let label = i18n::text(&key);
+        assert!(!dim.iter().any(|d| d == label), "{} is dim", o.key);
+    }
     // The language of its texts is chosen in it, and kept.
     let language = option("language");
     let german = SETTINGS[language].choices.iter().position(|c| c.text == "de");

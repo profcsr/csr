@@ -25,16 +25,25 @@ pub(super) struct Samplers {
     finer: (u32, bool),
     /// What is added to the level they read.
     bias: fn() -> f32,
+    /// [`POINT_MIP_ANISO`]: off (`None`), or on and whether the card filters anisotropically with point levels.
+    bounds: Option<bool>,
 }
 
 impl Samplers {
-    pub(super) fn new() -> Samplers {
-        Samplers { numbers: Numbers::new(ROOM), finer: finer(), bias }
+    pub(super) fn new(device: &ID3D12Device) -> Samplers {
+        let bounds = point_mip_aniso_on().then(|| point_mips(device));
+        if let Some(can) = bounds {
+            tracing::info!("PC renderer: samplers kept in D3D12's bounds, anisotropic ones with point levels where the console has them: {can} on this card ({POINT_MIP_ANISO})");
+        }
+        Samplers { numbers: Numbers::new(ROOM), finer: finer(), bias, bounds }
     }
 
     /// What the engine keeps for the sampler it describes. `None`: there is no room for another one.
     pub(super) fn record(&self, described: &[u32; 27]) -> Option<Record> {
-        let d = moved(sharpened(plain(described), self.finer), (self.bias)());
+        let d = match self.bounds {
+            Some(point_mips) => compared(moved(sharpened(bounded(plain(described), described, point_mips), self.finer), (self.bias)())),
+            None => moved(sharpened(plain(described), self.finer), (self.bias)()),
+        };
         // SAFETY: 52 bytes of numbers.
         let words = unsafe { (&raw const d).cast::<Desc>().read() };
         Some([TAG, self.numbers.number(&words)?.into(), 0, 0])
@@ -137,8 +146,62 @@ fn sharpened(mut d: D3D12_SAMPLER_DESC, (texels, all): (u32, bool)) -> D3D12_SAM
     let looks = filter >> 7 == 0 && d.ComparisonFunc.0 <= 1 && d.MinLOD < d.MaxLOD;
     let (several, two_levels) = (filter & 0x40 != 0, filter & 0x15 == 0x15);
     if texels >= 2 && looks && (several || two_levels && all) {
-        d.Filter = D3D12_FILTER_ANISOTROPIC;
+        // (One that is anisotropic already keeps how it reads its levels.)
+        if !several {
+            d.Filter = D3D12_FILTER_ANISOTROPIC;
+        }
         d.MaxAnisotropy = d.MaxAnisotropy.max(texels).min(16);
+    }
+    d
+}
+
+/// `LARP_SAMPLER_POINT_MIP_ANISO=1` (off unless asked): the engine's samplers as upstream #6531 makes them. An anisotropic one whose console
+/// levels are read by point (or not at all) reads them by point where the card says it can (`D3D12_OPTIONS19::AnisoFilterWithPointMipSupported`),
+/// where it otherwise mixes two; anisotropic on both axes at one sample is one point read, as the console takes it (Legend 7f2938b); and every
+/// field is kept in D3D12's bounds (edges and comparisons outside the API's, levels and bias that are no number or infinite, edge colours
+/// outside 0 to 1, a greatest level under the least). A change of how textures look, so off until an A/B says otherwise. From our earlier
+/// larp (picks155x `crates/larp-gpu/src/sampler.rs`, after upstream larp #6531), GPL-3.0-or-later.
+const POINT_MIP_ANISO: &str = "LARP_SAMPLER_POINT_MIP_ANISO";
+
+fn point_mip_aniso_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::screen::on(POINT_MIP_ANISO))
+}
+
+/// Whether the card filters anisotropically with point levels (`D3D12_OPTIONS19`; a runtime that does not know the question: no).
+fn point_mips(device: &ID3D12Device) -> bool {
+    let mut said = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+    // SAFETY: a plain query into a struct of its size.
+    let known = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, (&raw mut said).cast(), size_of_val(&said) as u32) };
+    known.is_ok() && said.AnisoFilterWithPointMipSupported.as_bool()
+}
+
+/// [`plain`]'s `d` of the console's words `w` kept in D3D12's bounds, its comparison aside ([`compared`]), with [`POINT_MIP_ANISO`]'s filters.
+fn bounded(mut d: D3D12_SAMPLER_DESC, w: &[u32; 27], point_mips: bool) -> D3D12_SAMPLER_DESC {
+    let reduction = d.Filter.0 as u32 & 0x180;
+    let point_levels = w[3] != 2;
+    if w[1] == 2 && w[2] == 2 && w[13] == 1 {
+        // Anisotropic point on both axes at one sample: a single point read, its levels as the console has them.
+        d.Filter = D3D12_FILTER((reduction | u32::from(!point_levels)) as i32);
+        d.MaxAnisotropy = 1;
+    } else if d.Filter.0 & 0x40 != 0 {
+        d.Filter = D3D12_FILTER((reduction | 0x54 | u32::from(!point_levels || !point_mips)) as i32);
+    }
+    let edge = |m: D3D12_TEXTURE_ADDRESS_MODE| if (1..=5).contains(&m.0) { m } else { D3D12_TEXTURE_ADDRESS_MODE_CLAMP };
+    (d.AddressU, d.AddressV, d.AddressW) = (edge(d.AddressU), edge(d.AddressV), edge(d.AddressW));
+    d.MipLODBias = if d.MipLODBias.is_nan() { 0.0 } else { d.MipLODBias.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX) };
+    d.BorderColor = d.BorderColor.map(|c| if c.is_nan() { 0.0 } else { c.clamp(D3D12_MIN_BORDER_COLOR_COMPONENT, D3D12_MAX_BORDER_COLOR_COMPONENT) });
+    let level = |v: f32, or: f32| if v.is_nan() { or } else { v.clamp(-D3D12_FLOAT32_MAX, D3D12_FLOAT32_MAX) };
+    d.MinLOD = level(d.MinLOD, 0.0);
+    d.MaxLOD = if w[3] == 0 { d.MinLOD } else { level(d.MaxLOD, d.MinLOD).max(d.MinLOD) };
+    d
+}
+
+/// The comparison of `d` in D3D12's bounds: a sampler that compares keeps a function of the API's (else never), the others say never.
+fn compared(mut d: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    let compares = d.Filter.0 as u32 & 0x180 == 0x80;
+    if !compares || !(1..=8).contains(&d.ComparisonFunc.0) {
+        d.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     }
     d
 }
@@ -208,7 +271,7 @@ mod tests {
 
     #[test]
     fn a_record_says_which_sampler_it_is() {
-        let all = Samplers { numbers: Numbers::new(2), finer: (16, false), bias: || 0.0 };
+        let all = Samplers { numbers: Numbers::new(2), finer: (16, false), bias: || 0.0, bounds: None };
         let (a, b) = (described([1, 1, 2], 0, 0), described([0, 0, 1], 0, 0));
         let (first, second) = (all.record(&a).unwrap(), all.record(&b).unwrap());
         assert_ne!(first, second);
@@ -218,4 +281,57 @@ mod tests {
         assert!(all.record(&described([3, 3, 2], 0, 0)).is_none(), "there is no room");
         assert!(all.read(&[0; 4]).is_none() && all.read(&[TAG, 7, 0, 0]).is_none());
     }
+    #[test]
+    fn samplers_in_bounds_read_point_levels_where_the_card_can() {
+        let of = |w: &[u32; 27], can: bool| compared(moved(sharpened(bounded(plain(w), w, can), (0, false)), 0.0));
+        // Anisotropic with point levels: by point where the card can, else two levels mixed; linear levels stay so.
+        let point = described([3, 3, 1], 0, 0);
+        assert_eq!(plain(&point).Filter, D3D12_FILTER_ANISOTROPIC);
+        assert_eq!(of(&point, true).Filter, D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT);
+        assert_eq!(of(&point, false).Filter, D3D12_FILTER_ANISOTROPIC);
+        assert_eq!(of(&described([3, 3, 2], 0, 0), true).Filter, D3D12_FILTER_ANISOTROPIC);
+        assert_eq!(of(&described([3, 3, 1], 1, 0), true).Filter, D3D12_FILTER_MINIMUM_MIN_MAG_ANISOTROPIC_MIP_POINT);
+        assert_eq!(of(&described([3, 3, 1], 0, 4), true).Filter, D3D12_FILTER_COMPARISON_MIN_MAG_ANISOTROPIC_MIP_POINT);
+        // More samples asked for keep the point levels.
+        let more = sharpened(bounded(plain(&point), &point, true), (16, false));
+        assert_eq!((more.Filter, more.MaxAnisotropy), (D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT, 16));
+        // Anisotropic point at one sample: one point read.
+        let mut one = described([2, 2, 2], 0, 0);
+        assert_eq!(of(&one, true).Filter, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR);
+        one[3] = 1;
+        assert_eq!((of(&one, true).Filter, of(&one, true).MaxAnisotropy), (D3D12_FILTER_MIN_MAG_MIP_POINT, 1));
+        one[13] = 4;
+        assert_eq!(of(&one, true).Filter, D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT);
+    }
+
+    #[test]
+    fn samplers_in_bounds_keep_every_field_in_the_api_s() {
+        let mut w = described([1, 1, 2], 0, 0);
+        (w[6], w[7], w[8]) = (0, 9, 5);
+        (w[9], w[10], w[11]) = (f32::NAN.to_bits(), 2f32.to_bits(), f32::NAN.to_bits());
+        w[17..21].copy_from_slice(&[f32::NAN, 2.0, -1.0, 0.5].map(f32::to_bits));
+        w[16] = 8;
+        let d = compared(bounded(plain(&w), &w, true));
+        assert_eq!((d.AddressU, d.AddressV, d.AddressW), (D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE(5)));
+        assert_eq!((d.MinLOD, d.MaxLOD, d.MipLODBias, d.BorderColor), (0.0, 2.0, 0.0, [0.0, 1.0, 0.0, 0.5]));
+        assert_eq!(d.ComparisonFunc, D3D12_COMPARISON_FUNC_NEVER, "no comparison: never");
+        (w[9], w[10]) = (4f32.to_bits(), 1f32.to_bits());
+        let d = bounded(plain(&w), &w, true);
+        assert_eq!((d.MinLOD, d.MaxLOD), (4.0, 4.0), "the greatest level never under the least");
+        (w[10], w[11]) = (f32::INFINITY.to_bits(), (-40f32).to_bits());
+        let d = bounded(plain(&w), &w, true);
+        assert_eq!((d.MaxLOD, d.MipLODBias), (D3D12_FLOAT32_MAX, D3D12_MIP_LOD_BIAS_MIN));
+        assert_eq!(compared(plain(&described([1, 1, 1], 0, 4))).ComparisonFunc, D3D12_COMPARISON_FUNC(4), "a comparison keeps its function");
+    }
+
+    #[test]
+    fn sampler_bounds_change_nothing_unasked() {
+        // Off, every sampler is made as plain makes it: only an anisotropic one with more samples asked for keeps reading two levels.
+        for filters in [[3, 3, 1], [3, 3, 2], [1, 1, 2], [2, 2, 1]] {
+            let w = described(filters, 0, 0);
+            let d = sharpened(plain(&w), (16, true));
+            assert!(d.Filter == D3D12_FILTER_ANISOTROPIC || d.Filter == plain(&w).Filter, "{filters:?}");
+        }
+    }
+
 }

@@ -43,6 +43,8 @@ pub(crate) fn set(of: Light, value: Option<f64>) {
     let part = match of {
         Light::Rays => return RAYS.store(keep, Relaxed),
         Light::ShadowLift => return super::laid::set_lift(value.unwrap_or(0.0) as f32),
+        Light::YellowCast => return super::laid::set_yellow(value.unwrap_or(0.0) as f32),
+        Light::ColourStrength => return super::laid::set_strength(value.unwrap_or(1.0) as f32),
         Light::Estimate | Light::Neutral | Light::Reflections | Light::Air | Light::Mirror => return super::recorder::estimate::set(of, value),
         Light::RaysBuild | Light::RaysTriangles | Light::RaysCompaction => return,
         Light::DistantShadows => DISTANT,

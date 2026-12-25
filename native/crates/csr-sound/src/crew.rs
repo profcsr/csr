@@ -131,6 +131,7 @@ impl Sound {
     }
 
     fn run(&self) {
+        merged_cpu::mmcss::join_pro_audio(); // csr: LARP_AUDIO_MMCSS
         // SAFETY: the thread's own handle and a priority there is.
         if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
             tracing::warn!("sound: a decoding thread keeps the usual priority: {e}");

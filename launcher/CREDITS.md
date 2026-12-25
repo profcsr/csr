@@ -41,6 +41,41 @@ does not contain their engine code:
 - **larp-more-better** — native ray-tracing site translation, the hair
   shadow fix, the ray-tracing guards.
 - **jaxe** (GPL-3.0-or-later) — anisotropic filtering of plain samplers.
+- **PengVIn** — the RT lamp-shadow denoise fix, exact sine and cosine.
+- **Vertex** (v3.2.4, via tequila and larp-more-better v0.6.3) — the shadow tile fix.
+- **larp-more-better** (v0.8.1), **tequila**, **vodka** — the RT lamp shadow layout.
+- **Nerr** (larp-nerr 7.0) — loading the player's own ReShade before the device
+  (ReShade is crosire's, BSD-3-Clause; csr neither ships nor downloads it).
+- The native program's switches of 2026-12-25 as launcher options (each
+  started only, none of their code is in the launcher):
+  **vodka** (v0.9.0-v0.9.2) — the F1 menu and figures keys, DLSS kept beside
+  Ray Reconstruction, the window's kept place, Ray Reconstruction's mirror
+  motion, water guides and glass mask (#4265, Finesse9x), the driver's
+  background mode, Pro Audio sound threads (#5286), the HDR start refresh
+  (#1287, somacoder), TAA off with upscalers, the waitable frame timer, the
+  keyboard gas ramp (#45, #50), texture detail at speed, full-grid
+  reflections; **larp-more-better** (v0.6.2-v0.8.1) — the screen choice,
+  Ray Reconstruction's colour clean-up, the bigger batch pool and its log,
+  the Ultra GI probe atlas, reflection tiles and reflection upscale, the
+  view finish guard, the element pool guard, the pause menu's Exit Game,
+  the finer RT High reflections and the RT denoiser presets, the tree
+  reach (with tequila v0.6.0), the full-size water record (after Nerr and
+  vodka #533), the hair sun shadow fix, precise sound pacing (v0.7.0 #219,
+  with tequila); **tequila** (v0.6.0) — the loading hand-over and poll
+  timer, the motion lock guard and its watch; **Clancy** (v2.0.1) — the pack
+  entry guard, the scene queue room; **clancy-larp** — the loading race
+  guards, the driver cache trim; **funk-larp** (v2.2.0) — DLSS's jitter
+  floor, the mouse reclaim; **Beer RR** (via vodka v0.9.2) — Ray
+  Reconstruction raw; **Hustler AMD beta 3** (Macko) — the unused texture
+  bound and time, the earlier logs kept; **Nerr** (7.0) — ReBAR off to
+  compare; **VIctory-NVIDIA** (#1428) — the title watchdog's flag;
+  **PegasusVI** (v3.2.0) — the time-of-day dials; **larp** and
+  **larpcity** — AMD Ray Regeneration (with AMD's FidelityFX SDK v2.4.0),
+  OptiScaler (the player's own file), the clocks kept up behind menus, the
+  input method, the mouse and driving rows, the texture bias floor, the pad
+  taps, the stall report and removed-card check, the frame batch guard
+  (#2989), the seasons' rain cover and sky (#5574), point-mip samplers
+  (#6531).
 - **victory-bogdy**, **Zelbrad / VIda-LARP** — 16x filtering, even frame
   pacing.
 - **PengVIn** — correctly rounded sine and cosine.
@@ -69,7 +104,10 @@ dependency download (Get dependencies, Repair) follows vodka's runtime
 installer (`launcher/src-tauri/src/runtimes.rs`): every file pinned by
 version, size and SHA-256 and fetched from its vendor (`dependencies.json`,
 `src/tools/deps.rs`, written anew). Keeping the launcher's own DLL search to
-Windows' folder follows vodka's `platform/windows/dll_search.rs`.
+Windows' folder follows vodka's `platform/windows/dll_search.rs`. The memory
+channel check (SMBIOS modules, channels only where their names say them)
+is vodka v0.9.2's `memory.rs` (#29, Nikita-P), its locator grammar written
+without regex (`src/system/memory.rs`).
 
 ## Look
 

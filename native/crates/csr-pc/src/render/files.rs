@@ -12,6 +12,8 @@
 //! only once, waits for it ([`Files::wait`]).
 //!
 //! A texture nobody shows any more stays on the card as long as there is room ([`Store`]): when the engine wants it again, nothing is read.
+//! Opt-in ([`KeptBound`], `LARP_PC_RENDER_KEPT_MIB`): such textures hold at most so many bytes (`auto`: an eighth of the card's budget) and
+//! none longer than `LARP_PC_RENDER_KEPT_SECONDS` (180) since nobody showed it, so that they cannot fill a card over a long drive.
 //!
 //! The few textures the title fills itself lie in memory of its own, at an address. Their handles are ours alone ([`Files::plain`]); every time the
 //! title says that it wrote one, what lies there becomes a new texture, which takes the place of the one before ([`Plain`]).
@@ -53,6 +55,66 @@ const ROUND: Duration = Duration::from_millis(250);
 const ROUND_BYTES: u64 = 8 << 20;
 /// Frames after which one of them that no slot shows is forgotten.
 const ALONE: u64 = 600;
+
+/// The opt-in bound on textures nobody shows (`LARP_PC_RENDER_KEPT_MIB`, `LARP_PC_RENDER_KEPT_SECONDS`): off, they stay while there is room.
+/// The picture is the same either way: a texture shown again after it went is read again.
+///
+/// From Hustler AMD beta 3 (Macko, 90accc0672, `render/files.rs` `Keep`), GPL-3.0-or-later; written anew for this store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeptBound {
+    /// Bytes at the most; `None`: an eighth of the card's budget.
+    bytes: Option<u64>,
+    /// How long one is kept at the most since nobody showed it; zero: no such bound.
+    age: Duration,
+}
+
+/// The share of the card's budget `auto` gives them, and how long they are kept unless the second switch says otherwise.
+const KEPT_SHARE: u64 = 8;
+const KEPT_AGE: Duration = Duration::from_secs(180);
+
+impl KeptBound {
+    /// From the two switches' values: unset or an off word is no bound; `auto`, `on` or a number of MiB (above 0) is one.
+    fn of(mib: Option<&str>, seconds: Option<&str>) -> Option<KeptBound> {
+        let mib = mib?.trim().to_ascii_lowercase();
+        let bytes = match mib.as_str() {
+            "" | "0" | "off" | "false" | "no" => return None,
+            "auto" | "on" | "true" | "yes" => None,
+            n => match n.parse::<u64>() {
+                Ok(n) => Some(n << 20),
+                Err(_) => {
+                    tracing::warn!("LARP_PC_RENDER_KEPT_MIB: {n:?} is neither auto nor a number of MiB; textures nobody shows are not bound");
+                    return None;
+                }
+            },
+        };
+        let age = seconds.and_then(|s| s.trim().parse::<u64>().ok()).map_or(KEPT_AGE, Duration::from_secs);
+        Some(KeptBound { bytes, age })
+    }
+
+    /// The switches' bound, read once.
+    fn asked() -> Option<KeptBound> {
+        static ASKED: OnceLock<Option<KeptBound>> = OnceLock::new();
+        *ASKED.get_or_init(|| {
+            let bound = KeptBound::of(
+                std::env::var("LARP_PC_RENDER_KEPT_MIB").ok().as_deref(),
+                std::env::var("LARP_PC_RENDER_KEPT_SECONDS").ok().as_deref(),
+            );
+            if let Some(b) = bound {
+                tracing::info!(
+                    "files: textures nobody shows keep at most {} and go after {} s (LARP_PC_RENDER_KEPT_MIB)",
+                    b.bytes.map_or_else(|| "an eighth of the card's budget".to_owned(), |n| format!("{} MiB", n >> 20)),
+                    b.age.as_secs()
+                );
+            }
+            bound
+        })
+    }
+
+    /// The bytes such textures may keep with a card budget of `budget` (if Windows says it).
+    fn most(&self, budget: Option<u64>) -> u64 {
+        self.bytes.unwrap_or_else(|| budget.map_or(UNTOLD, |b| b / KEPT_SHARE))
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -227,6 +289,8 @@ struct Stored {
     users: u32,
     since: u64,
     bytes: u64,
+    /// When the last one let go of it.
+    left: Option<Instant>,
 }
 
 /// Every whole texture of a name.
@@ -259,7 +323,7 @@ impl Store {
             self.kept.remove(&s.since);
             self.kept_bytes -= s.bytes;
         }
-        self.named.insert(name, Stored { tex: tex.clone(), key, users: 1, since: 0, bytes: 0 });
+        self.named.insert(name, Stored { tex: tex.clone(), key, users: 1, since: 0, bytes: 0, left: None });
         true
     }
 
@@ -269,7 +333,7 @@ impl Store {
         s.users -= 1;
         if s.users == 0 {
             self.times += 1;
-            (s.since, s.bytes) = (self.times, tex.bytes());
+            (s.since, s.bytes, s.left) = (self.times, tex.bytes(), Some(Instant::now()));
             self.kept.insert(s.since, name);
             self.kept_bytes += s.bytes;
         }
@@ -281,6 +345,22 @@ impl Store {
         while self.kept_bytes > bytes
             && let Some((_, name)) = self.kept.pop_first()
         {
+            if let Some(s) = self.named.remove(&name) {
+                self.kept_bytes -= s.bytes;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Lets go of those nobody has had since before `before`. How many went.
+    fn trim_older(&mut self, before: Instant) -> u64 {
+        let mut n = 0;
+        // (The first let go of is in front, so the oldest.)
+        while let Some((_, &name)) = self.kept.first_key_value()
+            && self.named.get(&name).is_none_or(|s| s.left.is_none_or(|left| left < before))
+        {
+            self.kept.pop_first();
             if let Some(s) = self.named.remove(&name) {
                 self.kept_bytes -= s.bytes;
                 n += 1;
@@ -1189,11 +1269,18 @@ impl Files {
         let (beside, _) = self.card.memory_beside();
         let mut books = self.books();
         let kept = books.store.kept_bytes;
-        let most = budget.map_or(UNTOLD, |(budget, used)| {
+        let mut most = budget.map_or(UNTOLD, |(budget, used)| {
             let others = used.saturating_sub(spare + kept);
             budget.saturating_sub(RESERVE).saturating_sub(others).saturating_sub(beside)
         });
-        let gone = books.store.trim(most);
+        let mut gone = 0;
+        if let Some(bound) = KeptBound::asked() {
+            most = most.min(bound.most(budget.map(|(budget, _)| budget)));
+            if let Some(before) = Instant::now().checked_sub(bound.age).filter(|_| !bound.age.is_zero()) {
+                gone += books.store.trim_older(before);
+            }
+        }
+        gone += books.store.trim(most);
         self.counts.trimmed.fetch_add(gone, Relaxed);
     }
 

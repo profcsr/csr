@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::config::Settings;
-use crate::config::options::{self, Tier};
+use crate::config::options;
 use crate::paths::Layout;
 use crate::system::CpuTier;
 
@@ -67,15 +67,20 @@ pub enum PlanError {
     /// The launcher runs as administrator: an elevated game gets its own,
     /// empty GPU shader cache.
     Elevated,
+    /// DLLs that are no part of csr lie beside the program (proxies a mod
+    /// or a tool leaves there): Windows would load them into the game
+    /// ([`strays`]). Their names.
+    StrayDll(Vec<String>),
 }
 
 impl PlanError {
-    pub const ALL: [PlanError; 5] = [
+    pub const ALL: [PlanError; 6] = [
         PlanError::NoGameFolder,
         PlanError::GameExeMissing,
         PlanError::NativeMissing,
         PlanError::PackMissing,
         PlanError::Elevated,
+        PlanError::StrayDll(Vec::new()),
     ];
     pub fn message_key(&self) -> &'static str {
         match self {
@@ -84,7 +89,181 @@ impl PlanError {
             Self::NativeMissing => "err.native_missing",
             Self::PackMissing => "err.pack_missing",
             Self::Elevated => "err.elevated",
+            Self::StrayDll(_) => "err.stray_dll",
         }
+    }
+
+    /// What the player is told, with the files' names where there are any.
+    pub fn message(&self) -> String {
+        match self {
+            Self::StrayDll(files) => {
+                crate::i18n::trf(self.message_key(), &[("files", &files.join(", "))])
+            }
+            _ => crate::i18n::tr(self.message_key()).to_owned(),
+        }
+    }
+}
+
+/// The DLL names Windows takes from a program's own folder before its own
+/// (those mods, overlays and tools put there as proxies): none is csr's.
+const PROXIES: &[&str] = &[
+    "d3d9.dll",
+    "d3d10.dll",
+    "d3d11.dll",
+    "d3d12.dll",
+    "dxgi.dll",
+    "dinput8.dll",
+    "dsound.dll",
+    "opengl32.dll",
+    "version.dll",
+    "winmm.dll",
+    "winhttp.dll",
+    "wininet.dll",
+    "xinput1_3.dll",
+    "xinput1_4.dll",
+    "xinput9_1_0.dll",
+    "ReShade32.dll",
+    "ReShade64.dll",
+];
+
+/// The player's own ReShade, allowed beside the program while the option
+/// "reshade" is on (the program loads it then, `LARP_RESHADE`).
+pub const RESHADE: &str = "ReShade64.dll";
+
+/// The files in `folder` (the program's) that Windows would load into the
+/// game and that are not csr's: proxy DLLs ([`PROXIES`]) and `.asi`
+/// plugins; with `reshade`, [`RESHADE`] is not one of them, and a
+/// `dxgi.dll` that is the player's own OptiScaler ([`is_optiscaler_copy`])
+/// never is (a start with the option off takes it away first,
+/// [`arrange_optiscaler`]). Sorted.
+pub fn strays(folder: &Path, reshade: bool) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = dir
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            let proxy = PROXIES.iter().any(|p| p.eq_ignore_ascii_case(name))
+                || name.to_ascii_lowercase().ends_with(".asi");
+            proxy
+                && !(reshade && name.eq_ignore_ascii_case(RESHADE))
+                && !(name.eq_ignore_ascii_case(OPTISCALER_PROXY) && is_optiscaler_copy(folder))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The player's own OptiScaler: its `dxgi.dll` in this folder beside the
+/// program (`bin\optiscaler\dxgi.dll`), as the native program's F10 row
+/// `optiscaler` (`LARP_OPTISCALER`, csr-pc `system::optiscaler`) reads it.
+pub const OPTISCALER_DIR: &str = "optiscaler";
+/// The proxy's name, in its folder and beside the program.
+pub const OPTISCALER_PROXY: &str = "dxgi.dll";
+/// How the start check names an OptiScaler copy it lets through.
+pub const OPTISCALER_NOTE: &str = "OptiScaler (your own, chosen in F10)";
+
+/// `folder\dxgi.dll` is byte for byte (SHA-256) the player's own
+/// `folder\optiscaler\dxgi.dll`. The answer is kept while both files keep
+/// their size and time (the Play state asks every frame).
+pub fn is_optiscaler_copy(folder: &Path) -> bool {
+    use std::sync::Mutex;
+    type Seen = Option<(Vec<u8>, bool)>;
+    static SEEN: Mutex<Seen> = Mutex::new(None);
+    let placed = folder.join(OPTISCALER_PROXY);
+    let source = folder.join(OPTISCALER_DIR).join(OPTISCALER_PROXY);
+    // Each file's size and time to the nanosecond.
+    let mut id = placed.as_os_str().as_encoded_bytes().to_vec();
+    for f in [&placed, &source] {
+        if let Ok(m) = std::fs::metadata(f) {
+            id.extend(m.len().to_le_bytes());
+            if let Ok(d) = m
+                .modified()
+                .map(|t| t.duration_since(std::time::UNIX_EPOCH))
+            {
+                id.extend(d.unwrap_or_default().as_nanos().to_le_bytes());
+            }
+        }
+        id.push(0xFF);
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((was, same)) = seen.as_ref()
+        && *was == id
+    {
+        return *same;
+    }
+    let same = source.is_file() && same_file_bytes(&placed, &source).unwrap_or(false);
+    *seen = Some((id, same));
+    same
+}
+
+/// What a start did with OptiScaler's copy beside the program.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OptiStep {
+    /// Nothing to do.
+    Nothing,
+    /// On, and the copy is there.
+    Kept,
+    /// On: the player's file copied beside the program for this start.
+    Put,
+    /// Off: the copy (only a file identical to the player's) taken away.
+    TakenAway,
+    /// On, and there is no `optiscaler\dxgi.dll`.
+    NoSource,
+    /// Another `dxgi.dll` is beside the program: left as it is (the start
+    /// check names it).
+    NotOurs,
+    /// A file could not be copied or removed.
+    Failed(String),
+}
+
+impl OptiStep {
+    /// The launch log's line for it (`None`: nothing to say).
+    pub fn line(&self) -> Option<String> {
+        let dir = format!("{OPTISCALER_DIR}\\{OPTISCALER_PROXY}");
+        Some(match self {
+            OptiStep::Nothing => return None,
+            OptiStep::Kept => {
+                format!("{OPTISCALER_NOTE}: {OPTISCALER_PROXY} beside the program is {dir}")
+            }
+            OptiStep::Put => format!("{OPTISCALER_NOTE}: {dir} copied beside the program"),
+            OptiStep::TakenAway => {
+                format!("OptiScaler off: its copy beside the program taken away")
+            }
+            OptiStep::NoSource => format!("{OPTISCALER_NOTE}: chosen, but there is no {dir}"),
+            OptiStep::NotOurs => format!(
+                "OptiScaler: the {OPTISCALER_PROXY} beside the program is not {dir}: left as it is"
+            ),
+            OptiStep::Failed(e) => format!("OptiScaler: {e}"),
+        })
+    }
+}
+
+/// Before a start, the files beside the program (`folder`) as the option
+/// `optiscaler` (the F10 row) asks, by the native program's own rule: on, the
+/// player's `optiscaler\dxgi.dll` is copied beside the program when no
+/// `dxgi.dll` is there (so this start has it, not only the next); off, a
+/// `dxgi.dll` identical to it is taken away. Another `dxgi.dll` is never
+/// touched, and the player's own file in its folder never is.
+pub fn arrange_optiscaler(folder: &Path, on: bool) -> OptiStep {
+    let placed = folder.join(OPTISCALER_PROXY);
+    let source = folder.join(OPTISCALER_DIR).join(OPTISCALER_PROXY);
+    let ours = placed.is_file() && is_optiscaler_copy(folder);
+    match (on, source.is_file(), placed.exists()) {
+        (true, false, _) => OptiStep::NoSource,
+        (true, true, false) => match std::fs::copy(&source, &placed) {
+            Ok(_) => OptiStep::Put,
+            Err(e) => OptiStep::Failed(format!("{} not copied: {e}", source.display())),
+        },
+        (true, true, true) if ours => OptiStep::Kept,
+        (true, true, true) => OptiStep::NotOurs,
+        (false, _, true) if ours => match std::fs::remove_file(&placed) {
+            Ok(()) => OptiStep::TakenAway,
+            Err(e) => OptiStep::Failed(format!("the copy beside the program stays: {e}")),
+        },
+        (false, ..) => OptiStep::Nothing,
     }
 }
 
@@ -147,7 +326,7 @@ pub fn active_options(settings: &Settings, mode: Mode) -> Vec<(&'static str, &'s
         if !settings.is_on(o.id) {
             continue;
         }
-        if mode == Mode::SafePlay && matches!(o.tier, Tier::RelaxesGate | Tier::Experimental) {
+        if mode == Mode::SafePlay && o.tier.is_risky() {
             continue;
         }
         out.extend(settings.option_vars(o));
@@ -405,6 +584,10 @@ pub fn plan(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| layout.bin());
+    let found = strays(&cwd, settings.is_on("reshade"));
+    if !found.is_empty() {
+        return Err(PlanError::StrayDll(found));
+    }
     // A CPU tier build of the library is copied beside the program first.
     let tier = super::native::tier_library(&program, pc.cpu);
     Ok(LaunchPlan {
@@ -430,6 +613,81 @@ mod tests {
 
     fn get<'a>(env: &'a [(String, String)], k: &str) -> Option<&'a str> {
         env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn proxies_beside_the_program_are_strays_and_reshade_only_while_asked() {
+        let dir = test_dir("env-strays");
+        for name in [
+            "csr_native.dll",
+            "DXGI.dll",
+            "winmm.dll",
+            "ReShade64.dll",
+            "loader.asi",
+            "nvngx_dlss.dll",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("d3d12.dll")).unwrap();
+        assert_eq!(
+            strays(&dir, false),
+            ["DXGI.dll", "ReShade64.dll", "loader.asi", "winmm.dll"]
+        );
+        assert_eq!(strays(&dir, true), ["DXGI.dll", "loader.asi", "winmm.dll"]);
+        assert!(strays(&dir.join("none"), false).is_empty());
+        let e = PlanError::StrayDll(vec!["a.dll".into(), "b.dll".into()]);
+        assert!(e.message().contains("a.dll, b.dll"));
+    }
+
+    #[test]
+    fn a_stray_dxgi_blocks_and_only_the_own_optiscaler_copy_or_reshade_passes() {
+        let (layout, mut s) = native_folder("env-optiscaler");
+        let pc = Pc {
+            cpu: CpuTier::Avx2,
+            elevated: false,
+        };
+        let bin = layout.bin();
+        std::fs::create_dir_all(bin.join(OPTISCALER_DIR)).unwrap();
+        std::fs::write(bin.join("csr.exe"), b"x").unwrap();
+        std::fs::write(bin.join("render.pack"), b"x").unwrap();
+        assert!(plan(&s, &layout, Mode::Play, pc).is_ok());
+        // A dxgi.dll that is not the player's OptiScaler blocks every start.
+        std::fs::write(bin.join("dxgi.dll"), b"another proxy").unwrap();
+        assert_eq!(
+            plan(&s, &layout, Mode::Play, pc).unwrap_err(),
+            PlanError::StrayDll(vec!["dxgi.dll".into()])
+        );
+        std::fs::write(bin.join(OPTISCALER_DIR).join("dxgi.dll"), b"optiscaler").unwrap();
+        assert!(!is_optiscaler_copy(&bin));
+        assert_eq!(arrange_optiscaler(&bin, true), OptiStep::NotOurs);
+        assert_eq!(arrange_optiscaler(&bin, false), OptiStep::Nothing);
+        assert_eq!(
+            std::fs::read(bin.join("dxgi.dll")).unwrap(),
+            b"another proxy"
+        );
+        // The option on: the player's file goes beside the program, and passes.
+        std::fs::remove_file(bin.join("dxgi.dll")).unwrap();
+        s.set_option("optiscaler", true);
+        assert_eq!(arrange_optiscaler(&bin, true), OptiStep::Put);
+        assert!(is_optiscaler_copy(&bin));
+        assert!(plan(&s, &layout, Mode::Play, pc).is_ok());
+        assert_eq!(arrange_optiscaler(&bin, true), OptiStep::Kept);
+        assert!(OptiStep::Kept.line().unwrap().contains(OPTISCALER_NOTE));
+        // Off: only that copy is taken away; the player's own file stays.
+        assert_eq!(arrange_optiscaler(&bin, false), OptiStep::TakenAway);
+        assert!(!bin.join("dxgi.dll").exists());
+        assert!(bin.join(OPTISCALER_DIR).join("dxgi.dll").is_file());
+        assert_eq!(arrange_optiscaler(&bin, false), OptiStep::Nothing);
+        std::fs::remove_file(bin.join(OPTISCALER_DIR).join("dxgi.dll")).unwrap();
+        assert_eq!(arrange_optiscaler(&bin, true), OptiStep::NoSource);
+        // ReShade64.dll passes only with "Your own ReShade" on.
+        std::fs::write(bin.join("ReShade64.dll"), b"reshade").unwrap();
+        assert_eq!(
+            plan(&s, &layout, Mode::Play, pc).unwrap_err(),
+            PlanError::StrayDll(vec!["ReShade64.dll".into()])
+        );
+        s.set_option("reshade", true);
+        assert!(plan(&s, &layout, Mode::Play, pc).is_ok());
     }
 
     #[test]

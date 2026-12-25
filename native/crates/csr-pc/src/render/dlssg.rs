@@ -1,7 +1,8 @@
 //! NVIDIA's DLSS frame generation, through the same part of the driver as DLSS ([`super::dlss`]). From an earlier fork's `dlssfg.rs` (GPL-3.0-or-later; see NOTICE.md).
 //!
 //! Its model is `nvngx_dlssg.dll` in one of the folders DLSS's is looked for in. Without one there the driver may take one of its own: that of driver
-//! 621.40 (310.2.1) made the feature and then refused every picture (0xbad00005), where 310.9.16 made them all (RTX 5070).
+//! 621.40 (310.2.1) made the feature and then refused every picture (0xbad00005), where 310.9.16 made them all (RTX 5070). A picture refused so
+//! has the versions of the two models loaded compared, and the log names both where they differ ([`versions_differ`]).
 use std::ffi::c_void;
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -200,9 +201,97 @@ impl Work<'_> {
             // SAFETY: the caller's; the matrices live until the call returns.
             let went = unsafe { (ngx.evaluate)(list.as_raw(), feature.handle as *const c_void, map.0, std::ptr::null()) };
             if !well(went) {
+                if went == INVALID_PARAMETER {
+                    versions_differ();
+                }
                 return Err(format!("the library refuses a picture ({went:#x})"));
             }
         }
         Ok(())
+    }
+}
+
+/// `NVSDK_NGX_Result_FAIL_InvalidParameter`, what a picture refused for models of two versions says.
+const INVALID_PARAMETER: u32 = 0xBAD0_0005;
+
+/// The version in a library's `VS_FIXEDFILEINFO`, by its signature.
+fn file_version(file: &[u8]) -> Option<[u16; 4]> {
+    let start = [0xFEEF_04BD_u32.to_le_bytes(), 0x0001_0000_u32.to_le_bytes()].concat();
+    let at = file.windows(start.len()).position(|w| w == start)?;
+    let word = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    let (most, least) = (word(at + 8)?, word(at + 12)?);
+    Some([(most >> 16) as u16, most as u16, (least >> 16) as u16, least as u16])
+}
+
+/// Where the loaded library `name` lies, and its version; none: not loaded, or no version to be read.
+fn loaded(name: &str) -> Option<(String, [u16; 4])> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW};
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let mut module = std::ptr::null_mut();
+    // SAFETY: a name with an end and a place for the answer; the library is held while its path is read.
+    if unsafe { GetModuleHandleExW(0, wide.as_ptr(), &mut module) } == 0 || module.is_null() {
+        return None;
+    }
+    let mut path = [0u16; 1024];
+    // SAFETY: the library held, and room for so many characters.
+    let length = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
+    // SAFETY: what GetModuleHandleExW took.
+    unsafe { FreeLibrary(module) };
+    let path = std::ffi::OsString::from_wide(path.get(..length).filter(|p| !p.is_empty() && p.len() < 1024)?);
+    let version = file_version(&std::fs::read(&path).ok()?)?;
+    Some((path.to_string_lossy().into_owned(), version))
+}
+
+/// What is said where the two models' versions differ; none where they are the same.
+fn differ_text(sr: &(String, [u16; 4]), fg: &(String, [u16; 4])) -> Option<String> {
+    let shown = |v: [u16; 4]| v.map(|n| n.to_string()).join(".");
+    (sr.1 != fg.1).then(|| {
+        format!(
+            "DLSS frame generation: nvngx_dlss.dll ({} at {}) and nvngx_dlssg.dll ({} at {}) are of two versions, and the library refuses pictures \
+             with models that differ (0xbad00005): put a pair of one version in one folder (beside the program, or the folder of DLSS's models)",
+            shown(sr.1),
+            sr.0,
+            shown(fg.1),
+            fg.0
+        )
+    })
+}
+
+/// A picture was refused for a parameter: whether the two models loaded are of two versions is looked at, said once for the run, and only
+/// once both are loaded. From larp 37cd39fbb1 (#3782, by chefulano), GPL-3.0-or-later.
+fn versions_differ() {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    if DONE.load(Relaxed) || TRIES.fetch_add(1, Relaxed) >= 8 {
+        return;
+    }
+    let (Some(sr), Some(fg)) = (loaded("nvngx_dlss.dll"), loaded("nvngx_dlssg.dll")) else { return };
+    DONE.store(true, Relaxed);
+    match differ_text(&sr, &fg) {
+        Some(text) => tracing::warn!("{text}"),
+        None => tracing::info!("DLSS frame generation: both models are {:?}; the refusal is not of their versions", sr.1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_versions_of_two_models_are_read_and_compared() {
+        let mut file = vec![0u8; 64];
+        file.extend_from_slice(&0xFEEF_04BD_u32.to_le_bytes());
+        file.extend_from_slice(&0x0001_0000_u32.to_le_bytes());
+        file.extend_from_slice(&(310u32 << 16 | 4).to_le_bytes());
+        file.extend_from_slice(&5u32.to_le_bytes());
+        assert_eq!(file_version(&file), Some([310, 4, 0, 5]));
+        assert_eq!(file_version(&file[..70]), None);
+        let one = ("a\\nvngx_dlss.dll".to_owned(), [310, 4, 0, 5]);
+        assert_eq!(differ_text(&one, &("b".into(), [310, 4, 0, 5])), None);
+        let text = differ_text(&one, &("b".into(), [310, 2, 1, 0])).unwrap();
+        assert!(text.contains("310.4.0.5") && text.contains("310.2.1.0"), "{text}");
     }
 }

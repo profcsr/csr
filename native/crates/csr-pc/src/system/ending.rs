@@ -152,6 +152,7 @@ fn last_things() {
 pub(crate) fn gone(code: u32) -> ! {
     merged_title::at_exit(); // csr (CARRY-MERGED.md)
     csr_loader::log_guard_counts(); // csr
+    crate::render::vram_peak::log_exit(); // csr
     crate::panels::csr::alerts::session_summary(); // csr
     csr_core::logging::written();
     // SAFETY: this process; nothing runs on after it.

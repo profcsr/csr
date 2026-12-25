@@ -361,10 +361,76 @@ pub(super) fn buffer_desc(bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESO
     }
 }
 
-/// Takes a stretch of low addresses out of the process: nobody else is given them as long as it lives.
+/// Takes a stretch of low addresses out of the process: nobody else is given them as long as it lives. (csr: the stretch held at the
+/// start, [`hold_low_addresses`], if there is one; else one now; none: why is said once.)
 #[cfg(not(test))]
 fn second() -> Option<Second> {
-    low_addresses()
+    let held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let found = held.or_else(low_addresses);
+    if found.is_none() {
+        tracing::error!("{}", why_no_low_addresses());
+    }
+    found
+}
+
+/// csr: the low addresses held from the first moment of the start until the renderer takes them.
+static HELD: std::sync::Mutex<Option<Second>> = std::sync::Mutex::new(None);
+
+/// csr: holds the stretch of low addresses first thing at the start, before the game's libraries, the drivers and any overlay are loaded
+/// into the process and take some of them; says why there are none if none are to be had. From Fidelity (`start.rs`, `space.rs`; its
+/// diagnosis after codyrainy's "no low addresses" note), GPL-3.0-or-later; written anew.
+pub(crate) fn hold_low_addresses() {
+    let found = low_addresses();
+    match &found {
+        Some(s) => tracing::info!("low addresses: {} MiB held for the renderer from the start", u64::from(s.granules) * GRANULE >> 20),
+        None => tracing::error!("{}", why_no_low_addresses()),
+    }
+    *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+}
+
+/// csr: what is known of why no low addresses are to be had: the largest free stretch below [`SHORT`] and the process's address space
+/// randomization policy, with one line of what to check. Nothing is changed.
+fn why_no_low_addresses() -> String {
+    use windows::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let (mut at, mut largest) = (0x1_0000usize, 0usize);
+    while at < SHORT as usize {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a question about the address space; nothing is read there.
+        if unsafe { VirtualQuery(Some(at as *const _), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 || info.RegionSize == 0 {
+            break;
+        }
+        if info.State == MEM_FREE {
+            largest = largest.max(info.RegionSize.min(SHORT as usize - at));
+        }
+        at = info.BaseAddress as usize + info.RegionSize;
+    }
+    format!(
+        "low addresses: none to be had (the largest free stretch below 2 GiB is {} MiB, {} MiB needed); {}. Something loaded into the game's \
+         process early took them: an overlay or injector, or a system setting that randomizes addresses (Windows Security, Exploit \
+         protection, \"Force randomization for images\" or a program setting for the game). Check those; csr changes none of them",
+        largest >> 20,
+        SECOND[SECOND.len() - 1] >> 20,
+        aslr_policy()
+    )
+}
+
+/// csr: the process's ASLR policy as Windows says it.
+fn aslr_policy() -> String {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy, ProcessASLRPolicy};
+    let mut flags = 0u32;
+    // SAFETY: the structure (one u32 of flags) and its size.
+    let ok = unsafe { GetProcessMitigationPolicy(GetCurrentProcess(), ProcessASLRPolicy, (&raw mut flags).cast(), 4) } != 0;
+    if !ok {
+        return "the ASLR policy could not be read".into();
+    }
+    let on = |bit: u32| flags >> bit & 1 != 0;
+    format!(
+        "ASLR policy: bottom-up {}, force relocate images {}, high entropy {}, disallow stripped images {}",
+        on(0),
+        on(1),
+        on(2),
+        on(3)
+    )
 }
 
 /// The same for tests, of which many have a space at the same time, more than there are low addresses for: it waits until one of them is through.
@@ -455,9 +521,6 @@ fn unmap_reused() -> bool {
 
 impl Space {
     pub(crate) fn new(device: &ID3D12Device) -> Result<Space, String> {
-        if !cvv::has(device) {
-            return Err("the processor cannot write this card's memory in place (resizable BAR is off)".into());
-        }
         let second = second();
         Ok(Space {
             second_from: second.as_ref().map_or(0, |s| s.from),
@@ -1523,7 +1586,9 @@ impl Space {
                 self.device.CreateHeap(&desc, &mut heap).map_err(err("a heap"))?;
                 heap.ok_or("no heap")?
             };
-            if properties.MemoryPoolPreference != D3D12_MEMORY_POOL_L0 {
+            // (Ordinary memory has no residency of the card's: also where the card's memory for the processor is ordinary memory, `cvv::SHARED`.)
+            let ordinary = properties.MemoryPoolPreference == D3D12_MEMORY_POOL_L0 || (properties.Type == D3D12_HEAP_TYPE_GPU_UPLOAD && cvv::shared(&self.device));
+            if !ordinary {
                 card::stays(&self.device, &heap, false);
             }
             self.device
@@ -1665,6 +1730,13 @@ mod tests {
     use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 
     use super::*;
+
+    #[test]
+    fn without_low_addresses_the_log_says_what_is_free_and_the_policy() {
+        let why = why_no_low_addresses();
+        assert!(why.contains("MiB") && why.contains("ASLR policy"), "{why}");
+        assert!(aslr_policy().starts_with("ASLR policy: bottom-up"));
+    }
     use crate::render::testgpu::Gpu;
 
     /// Different bytes for every place: a command that takes a wrong one must not find the same.

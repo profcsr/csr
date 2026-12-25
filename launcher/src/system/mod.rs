@@ -7,6 +7,7 @@ pub mod cpu;
 pub mod fixes;
 pub mod gpupref;
 pub mod hooks;
+pub mod memory;
 pub mod nvprofile;
 pub mod registry;
 
@@ -223,6 +224,9 @@ pub struct Hardware {
     pub cpu_tier: CpuTier,
     /// Installed memory in bytes.
     pub ram: Option<u64>,
+    /// How the memory modules sit in the channels, as far as the firmware's
+    /// names say.
+    pub memory: memory::Layout,
     /// The page file's size in bytes (commit limit minus memory).
     pub pagefile: Option<u64>,
     pub display: Option<Display>,
@@ -240,7 +244,7 @@ pub struct Hardware {
     /// heaps: Resizable BAR / Smart Access Memory on in the firmware, and a
     /// Windows and driver that have them), as a plain D3D12 device on the
     /// card says (`None`: not known, e.g. a Windows whose D3D12 does not
-    /// know the question). The native program needs it.
+    /// know the question). Without it the native program runs, slower.
     pub card_writes: Option<bool>,
     /// The cards Windows would pick for "High performance" and "Power
     /// saving" (two of them on a laptop with a built-in one).
@@ -314,6 +318,7 @@ impl Hardware {
             hybrid,
             cpu_tier: CpuFeatures::detect().tier(),
             ram: win::ram(),
+            memory: memory::layout(&memory::detect()),
             pagefile: win::pagefile(),
             windows: win::windows_version(),
             hags: win::hags(),

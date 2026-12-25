@@ -129,7 +129,10 @@ fn api() -> Option<&'static Api> {
         let loaded = load();
         match &loaded {
             Ok(_) => {}
-            Err(why) => tracing::warn!("XeSS: not to be had, the engine's own upscaler instead: {why}"),
+            Err(why) => {
+                tracing::warn!("XeSS: not to be had, the engine's own upscaler instead: {why}");
+                super::upscaler::missing(super::upscaler::Who::Xess, &why);
+            }
         }
         loaded
     })
@@ -139,6 +142,9 @@ fn api() -> Option<&'static Api> {
 
 fn load() -> Result<Api, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    if let Some(why) = crate::system::optiscaler::keeps_xess_off() {
+        return Err(why.into());
+    }
     let device = super::card::get().map(|c| c.device.clone()).ok_or("there is no card yet")?;
     let path = super::xefg::folders()
         .into_iter()

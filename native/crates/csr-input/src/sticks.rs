@@ -85,10 +85,48 @@ pub fn set_quadratic(stick: Stick, on: bool) {
     setting(stick).quadratic.store(on, Relaxed);
 }
 
-/// The pads' state for the game with each stick through its response, while `in_play` says the title is in play (asked only when a
-/// response is set).
+/// The dead zone of both sticks, in hundredths of a full push (0: the title's own only). csr: settings.ini `stick_dead_zone`.
+static DEAD_ZONE: AtomicU32 = AtomicU32::new(0);
+/// The widest dead zone offered.
+const DEAD_ZONE_MOST: f64 = 0.30;
+
+/// Reads a stick as at rest until it is `fraction` (0 to 0.3) of a full push away from it: a worn stick that drifts stops moving the
+/// game. 0 leaves the sticks as they come.
+pub fn set_dead_zone(fraction: f64) {
+    DEAD_ZONE.store(hundredths(fraction), Relaxed);
+}
+
+fn hundredths(fraction: f64) -> u32 {
+    let fraction = if fraction.is_finite() { fraction.clamp(0.0, DEAD_ZONE_MOST) } else { 0.0 };
+    (fraction * 100.0).round() as u32
+}
+
+/// A stick inside `dead` (0 to 1) at rest; outside it scaled so the edge of the dead zone is 0 and the rim stays where it was (each axis
+/// kept within -1 to 1, so a square gate's corners still reach both edges). From larp (`gameinput/padcfg.rs`, after jaxe's fork,
+/// GPL-3.0-or-later), with its test.
+fn past_dead_zone(x: f32, y: f32, dead: f32) -> (f32, f32) {
+    let m = x.hypot(y);
+    if m.is_nan() || m <= dead {
+        return (0.0, 0.0);
+    }
+    let k = (m - dead) / (1.0 - dead) / m;
+    ((x * k).clamp(-1.0, 1.0), (y * k).clamp(-1.0, 1.0))
+}
+
+/// The pads' state for the game with each stick past the dead zone (everywhere: a drifting stick moves menus too), then through its
+/// response while `in_play` says the title is in play (asked only when a response is set).
 pub(crate) fn shaped(pad: PadState, in_play: impl FnOnce() -> bool) -> PadState {
-    with(pad, LEFT.response(), RIGHT.response(), in_play)
+    with(past_dead_zones(pad, DEAD_ZONE.load(Relaxed)), LEFT.response(), RIGHT.response(), in_play)
+}
+
+/// Both sticks of `pad` past a dead zone of `dead` hundredths (0: as they come).
+fn past_dead_zones(mut pad: PadState, dead: u32) -> PadState {
+    if dead > 0 {
+        let dead = dead as f32 / 100.0;
+        (pad.left_x, pad.left_y) = past_dead_zone(pad.left_x, pad.left_y, dead);
+        (pad.right_x, pad.right_y) = past_dead_zone(pad.right_x, pad.right_y, dead);
+    }
+    pad
 }
 
 fn with(mut pad: PadState, left: Response, right: Response, in_play: impl FnOnce() -> bool) -> PadState {
@@ -110,6 +148,32 @@ pub(crate) fn in_play() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_zone_keeps_the_rim() {
+        assert_eq!(past_dead_zone(0.05, 0.0, 0.1), (0.0, 0.0));
+        assert_eq!(past_dead_zone(0.1, 0.0, 0.1), (0.0, 0.0));
+        assert_eq!(past_dead_zone(0.0, 0.0, 0.1), (0.0, 0.0));
+        assert_eq!(past_dead_zone(f32::NAN, 0.0, 0.1), (0.0, 0.0));
+        let (x, y) = past_dead_zone(1.0, 0.0, 0.1);
+        assert!((x - 1.0).abs() < 1e-6 && y == 0.0, "the rim stays");
+        let (x, _) = past_dead_zone(-0.55, 0.0, 0.1);
+        assert!((x + 0.5).abs() < 1e-6, "half way past the zone is half way");
+        let (x, y) = past_dead_zone(0.3, 0.4, 0.1);
+        assert!((x.hypot(y) - 4.0 / 9.0).abs() < 1e-6 && (y / x - 4.0 / 3.0).abs() < 1e-5, "the direction kept");
+        let (x, y) = past_dead_zone(1.0, 1.0, 0.3);
+        assert!(x <= 1.0 && y <= 1.0 && x > 0.9 && y > 0.9, "a square gate's corner");
+        let (x, y) = past_dead_zone(-1.0, -1.0, 0.3);
+        assert!(x >= -1.0 && y >= -1.0);
+    }
+
+    #[test]
+    fn the_dead_zone_is_offered_from_off_to_thirty_percent() {
+        assert_eq!((hundredths(0.5), hundredths(f64::NAN), hundredths(-1.0), hundredths(0.1)), (30, 0, 0, 10));
+        let drift = PadState { left_x: 0.08, right_y: -0.05, ..PadState::default() };
+        assert_eq!(past_dead_zones(drift, 10), PadState::default());
+        assert_eq!(past_dead_zones(drift, 0), drift, "off: as it comes");
+    }
 
     const QUADRATIC: Response = Response { quadratic: true, ..Response::PLAIN };
 

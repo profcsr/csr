@@ -11,8 +11,8 @@ project's names (`HUSTLER_*` the engine's, `LARP_*` larp's); every one is a row 
 | Crate | What | Switches (default) |
 |---|---|---|
 | `merged-names` | the names csr goes by on the PC (folders, library, program, log, screenshots), the one-time read of the old folder | none |
-| `merged-cpu` | thread placement for Intel hybrids and larger-L3 parts, title thread priorities, MMCSS | `LARP_CORES` (free), `LARP_CORE_THREADS` (off), `LARP_BG_ECORES` (off), `LARP_JOB_CORES` (off), `LARP_THREAD_PRIO` (keep: upstream's), `LARP_AUDIO_PRIO`, `LARP_JOB_PRIO` (unset), `LARP_MMCSS_GAMES` (off) |
-| `merged-title` | larp's title-code patches, byte-checked, placed after upstream's | `LARP_PHASE_QUEUE_WAIT` (on), `LARP_CHILD_GUARD` (on), `LARP_NATIVE_JOBS` (on), `LARP_WATER_ORDER` (on), `LARP_SPIN_FIX` (off), `LARP_JOB_RING` (off), `LARP_UNDERWATER_GLASS` (off), `LARP_CULL_AREA` (off; F10 `cull_area`), `LARP_JOB_WAIT_ON_ADDRESS` (off, refuses: upstream's job look), `LARP_CAS_TO_LOCK_ADD`, `LARP_DIV4_PATCH`, `LARP_FAST_SCAN_4DA9EC0`, `LARP_STREAM_BIT_TEST_OR`, `LARP_PRERENDER_PREFETCH` (off), `LARP_PSO_CACHE` (n.a.) |
+| `merged-cpu` | thread placement for Intel hybrids and larger-L3 parts, title thread priorities, MMCSS | `LARP_CORES` (free), `LARP_CORE_THREADS` (off), `LARP_BG_ECORES` (off), `LARP_JOB_CORES` (off), `LARP_THREAD_PRIO` (keep: upstream's), `LARP_AUDIO_PRIO`, `LARP_JOB_PRIO` (unset), `LARP_MMCSS_GAMES` (off), `LARP_AUDIO_MMCSS` (off) |
+| `merged-title` | larp's title-code patches, byte-checked, placed after upstream's | `LARP_PHASE_QUEUE_WAIT` (on), `LARP_CHILD_GUARD` (on), `LARP_NATIVE_JOBS` (on), `LARP_WATER_ORDER` (on), `LARP_SPIN_FIX` (off), `LARP_JOB_RING` (off), `LARP_UNDERWATER_GLASS` (off), `LARP_CULL_AREA` (off; F10 `cull_area`), `LARP_NODE_LOCK_PAIR` (on), `LARP_NODE_WAIT_S` (15), `LARP_JOBPOOL_LOG` (on), `LARP_JOBPOOL_SCALE` (1: off), `LARP_TITLE_GUARDS` (off), `LARP_POOL_FULL_GUARD` (on), `LARP_ENTRY_TYPE_GUARD` (on), `LARP_STREAM_SPEED_RULE` (unset; picture), `LARP_REFLECTION_TILES` (on), `LARP_ULTRA_REFLECTION_UPSCALE` (on), `LARP_ULTRA_PROBE_ATLAS` (16), `LARP_TREE_FIX` (on), `LARP_VIEW_FINISH_GUARD` (off), `LARP_JOB_WAIT_ON_ADDRESS` (off, refuses: upstream's job look), `LARP_CAS_TO_LOCK_ADD`, `LARP_DIV4_PATCH`, `LARP_FAST_SCAN_4DA9EC0`, `LARP_STREAM_BIT_TEST_OR`, `LARP_PRERENDER_PREFETCH` (off), `LARP_PSO_CACHE` (n.a.) |
 | `merged-system` | achievement toast queue, inflate cache, read-ahead, the switch registry test | `LARP_ACH_TOAST` (off), `LARP_INFLATE_CACHE` (off), `LARP_INFLATE_CACHE_MB` (512), `LARP_INFLATE_CACHE_VERIFY` (on), `LARP_STREAM_READ_AHEAD` (off) |
 | `merged-gates` | G1-G4 counters (held/broken); the renderer port fills them | none |
 
@@ -31,10 +31,15 @@ job order (`HUSTLER_PC_JOB_ORDER`) on and off. Its log line: `water order: on ..
 - `csr-loader/src/crash_dump.rs`: minidump beside `crashes.log` (`LARP_CRASH_DUMP`, small).
 - `csr-loader/src/script_end.rs`: a script's fault through an object that is gone at +0x3de5030 / +0x3de5f4f ends the game's call into it as a `return 0` (`LARP_SCRIPT_CALL_END`, on); upstream's `script_null.rs` keeps +0x3de5cea. From Clancy v1.11.0 via SHADDER v12.0 (GPL-3.0-or-later).
 - `csr-loader/src/entity_guard.rs`: the entity test's read of an unknown model (+0x4aad563) leaves by its own "no match" for every caller (`LARP_ENTITY_GUARD`, on). From Clancy v1.11.0 via SHADDER v12.0.
+- `csr-loader/src/frame_batch_take.rs`: a frame batch take on an empty context pool (+0x8f67e7) waits for a context and tests again (`LARP_FRAME_BATCH_GUARD`, on). From larp (larpcity #2989).
+- `csr-pc/src/system/waits.rs`: the title's `Sleep`, ours only with `LARP_LOAD_POLL_US` / `LARP_LOAD_HAND_OVER` / `LARP_AUDIO_PACER_HIRES` (all off): loading polls and audio pacers on a high-resolution timer, a loading tick's hand-over by events. From larp (tequila v0.6.0, larp-more-better v0.7.0).
+- `csr-pc/src/system/shield.rs`: urgent reads raised to the highest priority within 60 ms per 100 ms (`LARP_DSTORAGE_SHIELD`, off), the reading threads' memory priority (`LARP_DSTORAGE_MEMPRIO`, unset). From larp (vodka v0.9.1).
+- `csr-pc/src/render/stall.rs`: what our threads wait for after `LARP_STALL_S` (20) s without a frame, and a removed card looked for while frames stop (`LARP_STALL_REMOVED_CHECK`, on). From larp.
 - `csr-pc/src/render/vram_reserve.rs`: Windows asked to keep the card memory the game uses resident on 8 GB cards and smaller (`LARP_VRAM_RESERVE`, auto). From Clancy v2.0.1 via SHADDER v12.0.
 - `csr-pc/src/watch.rs`: the script functions called after the engine's script update: the cutscene and faded-screen look (frame generation, the alerts) and the controls keys hold.
 - `csr-pc/src/panels/csr/alerts.rs`: the performance alerts (`LARP_PERF_ALERTS` / F10 `perf_alerts`, off; `LARP_PERF_ALERTS_MUTE`).
 - `csr-pc/src/system/capture.rs`: the photo mode's capture service (`LARP_PHOTO_EXPORT`, on; `LARP_PHOTO_DIR`).
+- `csr-input/src/pad_taps.rs`: pads sampled every 8 ms, a press between two frames reaches the game (`LARP_PAD_TAPS`, on). From larp.
 - `csr-input/src/battery.rs`: the pad and its battery for F9's PAD row.
 - `csr-input/src/speaker.rs`: the DualSense speaker and police radio (`LARP_DS_SPEAKER`, `LARP_DS_POLICE_RADIO` on; `LARP_DS_SPEAKER_GAIN_DB`), title audio patches byte-checked.
 - `csr-core/src/profile.rs`: the profile folder as `%USERPROFILE%` in reports.
@@ -48,16 +53,41 @@ job order (`HUSTLER_PC_JOB_ORDER`) on and off. Its log line: `water order: on ..
 | `native/apps/game/Cargo.toml` | `[lib] name = "csr_native"`, `[[bin]] name = "csr-native"` |
 | `native/apps/game/src/lib.rs` | `#[unsafe(export_name = "csr_start")]` on `csr_start` |
 | `native/apps/game/src/main.rs` | usage text says `csr-native` |
+| `csr-core/src/logging.rs` | `open_log`: `keep_older` first (`LARP_LOG_KEEP`, 30); `kept_logs`, `stamp`, one test |
 | `csr-core/Cargo.toml`, `src/config.rs` | `merged-names` dep; `join(merged_names::HOME)` in `default_dir_from` and its tests |
 | `csr-input/Cargo.toml`, `src/mnk.rs` | `merged-names` dep; three `bindings.ini` paths under `merged_names::HOME` |
 | `csr-loader/Cargo.toml` | windows-sys feature `Win32_System_ProcessStatus` |
-| `csr-loader/src/lib.rs` | `mod crash_dump;`, `mod script_end; mod entity_guard;` and their `pub use` line |
+| `csr-loader/src/lib.rs` | `mod crash_dump;`, `mod script_end; mod entity_guard; mod frame_batch_take;` and their `pub use` line |
 | `csr-loader/src/console_insn.rs` | `mod insertq_thunk; mod resident; mod waits;` and `configure()`; in `emulate`: `avail` (2 lines), the resume line on an undecodable site, `waits::replace_faulting`; in `writable_end`: `resident::writable_end` first |
-| `csr-loader/src/crash.rs` | `report_crashes`: `console_insn::configure()`; `log_crashes_to`: `crash_dump::prepare`; `report_unhandled`: `crash_dump::write_and_say`; `handler`: `script_end::recover`, `entity_guard::recover` after upstream's `script_null::recover` |
+| `csr-loader/src/crash.rs` | `report_crashes`: `console_insn::configure()`; `log_crashes_to`: `crash_dump::prepare`; `report_unhandled`: `crash_dump::write_and_say`; `handler`: `script_end::recover`, `entity_guard::recover` after upstream's `script_null::recover`, `frame_batch_take::recover` before upstream's `steps_over` |
 | `csr-pc/Cargo.toml` | `merged-*` deps |
 | `csr-pc/src/lib.rs` | `mod watch;` |
-| `csr-pc/src/start.rs` | `watch::install`, the input's `controls_ready` and `hold` from `watch`; `merged_title::install` + `merged_cpu::main_title_thread` before the engine's entry; `crashes`: `csr_loader::guard_script_faults(base)`; message says `csr-native` |
+| `csr-pc/src/render/mod.rs`, `start.rs` | `mod stall;`; `stall::start(&device)` after `clock::start` |
+| `csr-pc/src/render/space.rs`, `start.rs` | `hold_low_addresses` right after the log begins; `second` takes the held stretch first; `why_no_low_addresses`, `aslr_policy`, one test |
+| `csr-pc/src/render/pace.rs` | `sleep`: `split` and the thread's high-resolution timer (`LARP_FRAME_WAITABLE_TIMER`, off); `waitable_timer`, `mod timer`, one test |
+| `csr-pc/src/render/mod.rs`, `frames.rs` | `mod frame_times;`; `shown`: `frame_times::written` beside the log's frame line (`LARP_FRAME_TIMES`) |
+| `csr-pc/src/render/objects.rs`, `pipelines.rs` | `stall::doing` notes at the fence wait and the pipeline wait |
+| `csr-loader/src/crash.rs`, `lib.rs` | `crashes_folder()` and its `pub use` |
+| `csr-loader/src/hooks.rs`, `crash.rs`, `lib.rs` | the known ends' table, `known_ends_in` and `quiet_watchdog` (`LARP_TITLE_WATCHDOG=0`) after upstream's heartbeat; `report`: its two lines after the first, `module_base_of`; `pub use hooks::known_ends_in` |
+| `csr-pc/src/start.rs` | `watch::install`, the input's `controls_ready` and `hold` from `watch`; `merged_title::frames_from` + `merged_title::install` + `merged_cpu::main_title_thread` before the engine's entry; `crashes`: `csr_loader::guard_script_faults(base)`, `csr_loader::known_ends_in`, `csr_loader::quiet_watchdog`; message says `csr-native` |
 | `csr-pc/src/scripthook.rs` | `updated`: `watch::tick` |
+| `csr-input/src/lib.rs`, `frame.rs`, `pads.rs`, `xinput.rs` | `mod pad_taps;`; `next`: `pads::read_fresh` and the two `pad_taps` calls; `read_fresh` in place of `read`; `xinput::read` says whether it read |
+| `csr-input/src/sticks.rs`, `csr-game/src/settings.rs`, `csr-pc/src/settings/mod.rs`, F1 lists (`look.rs`, `classic.rs`, `csr/layout.rs`) | settings.ini `stick_dead_zone` (off): `Ours::StickDeadZone`, its row, `sticks::set_dead_zone`, `past_dead_zone` before the response |
+| `csr-input/src/ways.rs`, `mouselook.rs`, `mnk.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Mouse `ads_sensitivity` (`LARP_ADS_SENS`, 1): its row in `ways`, `ARMED_AIMING` set after `eval_pad`, `aiming_sensitivity` in the look |
+| `csr-input/src/ways.rs`, `mnk.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Mouse `stick_drag_range` (`LARP_STICK_DRAG_RANGE`, auto): its row in `ways`, `drag_sensitivity` for the positional stick in a puzzle drag |
+| `csr-input/src/ways.rs`, `native_actions.rs`, `mnk.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Mouse `wheel_radial_panels` (`LARP_WHEEL_RADIAL_PANELS`, off): its switch in `ways`, `panel_step` in `feed_slots`, the shoulder press after `eval_pad` |
+| `csr-input/src/ways.rs`, `vehicle.rs`, `mnk.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Vehicle `smooth_steering` (`LARP_SMOOTH_STEERING`, off): its row in `ways`, the ramp at the end of `vehicle.rs`, applied after `eval_pad` while the keys drive |
+| `csr-input/src/ways.rs`, `vehicle.rs`, `mnk.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Vehicle `gas_ramp` (`LARP_GAS_RAMP`, off): its row in `ways`, `GasRamp` at the end of `vehicle.rs`, applied to the gas trigger after `eval_pad` |
+| `csr-input/src/ways.rs`, `mnk.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Vehicle `flight_mouse` (`LARP_FLIGHT_MOUSE`, off): its switch in `ways`, `flight_mouse_on`, the routed counts through `update_look` onto the left stick |
+| `csr-input/src/ways.rs`, `mouselook.rs`; F1 `extra.rs`, `look.rs`, `csr/layout.rs` | F1 Mouse `map_wheel_invert` (`LARP_MAP_WHEEL_INVERT`, off): its switch in `ways`, `map_wheel` on the map camera's wheel |
+| `csr-pc/src/system/window.rs` | `create`: `detach_ime(window)` (`LARP_IME_DETACH`, on) |
+| `csr-sound/Cargo.toml`, `src/crew.rs` | `merged-cpu` dep; `run`: `merged_cpu::mmcss::join_pro_audio()` (`LARP_AUDIO_MMCSS`) |
+| `csr-input/Cargo.toml`, `src/script.rs` | windows-sys feature `Win32_System_Performance`; `Scripted::started` an `Option`, `script_anchor` (`LARP_INPUT_ANCHOR_QPC`, tests only) |
+| `csr-pc/src/system/mod.rs` | `mod waits; mod shield;`; `install`: `waits::places` after `absent::places` |
+| `csr-pc/src/system/reads.rs` | `Lanes::next_of_lane` under `next`; `work(reader)` with the lane and `shield::raise` around `finish`; `shield::memory_priority` as each thread starts |
+| `csr-input/src/playstation.rs` | the reader's output reports go one at a time without waiting (`Outgoing`, `Sent`; the write's outcome applied as before) |
+| `csr-input/src/keys.rs`, `strength.rs` | `down` and the trigger keys ask `GetAsyncKeyState` for the physical button when Windows swaps them (`buttons_swapped`, `physical`) |
+| `csr-input/src/mouselook.rs` | `window_message`: the reclaim branch (`LARP_MOUSE_RECLAIM`); `focus_message`, `reclaim_*` before `register_raw`; two tests |
 | `csr-pc/src/render/generate.rs`, `panels/mod.rs` | `watch::cutscene_plays`, `watch::screen_faded` |
 | `csr-pc/src/system/threads.rs` | `begins`: `merged_cpu::title_thread()` |
 | `csr-pc/src/system/ending.rs` | `gone`: `merged_title::at_exit()`, `csr_loader::log_guard_counts()` |

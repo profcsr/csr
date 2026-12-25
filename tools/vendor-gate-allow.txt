@@ -37,3 +37,14 @@ native/crates/csr-pc/src/render/textures.rs:impl Textures {
 # views.rs: publish order / constants mark / 4 GiB cap gated on AMD; zero-element and null-dimension views are all-card validity fixes
 native/crates/csr-pc/src/render/views.rs:impl Views {
 native/crates/csr-pc/src/render/views.rs:impl Writer {
+# FSR Ray Regeneration (I8, 12-25): AMD RX 9000 only at run time (render/rayregen.rs preload: card::amd() and Arch::Rdna4, else nothing
+# loaded or asked; on() is false everywhere else), so these shared hunks change nothing on NVIDIA or RX 6000/7000.
+native/crates/csr-pc/src/render/rayregen_pass.rs:
+native/crates/csr-pc/src/render/rr.rs:fn filters_wanted_off(dlss: bool) -> bool {
+native/crates/csr-pc/src/render/rr.rs:pub(super) fn find(r: &Renderer, wanted: &Wanted) -> Option<Found> {
+native/crates/csr-pc/src/render/upscaler.rs:pub(crate) fn ours_wished() -> bool {
+native/crates/csr-pc/src/render/upscaler.rs:pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
+native/crates/csr-pc/src/settings/mod.rs:fn environment(of: &Setting) -> Option<f64> {
+native/crates/csr-pc/src/settings/mod.rs:fn tell_ours(what: Ours, value: Option<f64>) {
+native/crates/csr-game/src/settings.rs:impl Ours {
+native/crates/csr-game/src/settings.rs:pub const SETTINGS: &[Setting] = &[

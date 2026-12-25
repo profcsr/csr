@@ -211,6 +211,7 @@ impl Made {
     /// [`Self::state`], after waiting for it up to `most`. None when it failed or takes longer.
     pub fn wait(&self, most: Duration) -> Option<&ID3D12PipelineState> {
         let done = lock(&self.done);
+        let _noted = (!*done).then(|| super::stall::doing(super::stall::Doing::PipelineWait, most.as_millis() as u64)); // csr: stall
         drop(self.told.wait_timeout_while(done, most, |done| !*done));
         self.state()
     }
@@ -701,6 +702,7 @@ impl Shared {
             inputs: g.inputs.iter().map(|i| Input { format: plain(i.format), ..i.clone() }).collect(),
             topology: if matches!(g.topology, TOPOLOGY_RECTANGLES | TOPOLOGY_QUADS) { D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 } else { g.topology },
             targets,
+            rasterizer: super::depth_bias::of(&g.rasterizer, g.depth_format),
             depth_format: plain(g.depth_format),
             ..g.clone()
         }
@@ -1041,7 +1043,9 @@ impl Recipe {
     /// The pipeline state with these two codes for the programs, and what the driver made of it before, if that is known.
     fn make_of(&self, device: &ID3D12Device2, first: &[u8], pixel: Option<&[u8]>, before: Option<&[u8]>) -> Result<ID3D12PipelineState, String> {
         // SAFETY: a description that is whole while this is asked.
-        self.described(first, pixel, before, |desc| unsafe { device.CreatePipelineState(desc) })
+        let made = self.described(first, pixel, before, |desc| unsafe { device.CreatePipelineState(desc) });
+        super::drivercache::pipeline_made();
+        made
     }
 
     /// Has `make` make it by its description.

@@ -305,25 +305,27 @@ impl Settings {
             .collect()
     }
 
+    /// Options on that make the picture differ from the declared console
+    /// preset's (G6), whatever their tier.
+    pub fn picture_options_on(&self) -> Vec<&'static options::OptionDef> {
+        options::OPTIONS
+            .iter()
+            .filter(|o| o.picture && self.is_on(o.id))
+            .collect()
+    }
+
     /// Anything beyond safe tuning is on (the safe-mode offer drops these).
     pub fn any_risky(&self) -> bool {
-        options::OPTIONS.iter().any(|o| {
-            self.is_on(o.id)
-                && matches!(
-                    o.tier,
-                    options::Tier::RelaxesGate | options::Tier::Experimental
-                )
-        })
+        options::OPTIONS
+            .iter()
+            .any(|o| self.is_on(o.id) && o.tier.is_risky())
     }
 
     /// The settings a safe start uses: the options beyond safe tuning are off.
     pub fn without_risky(&self) -> Settings {
         let mut s = self.clone();
         for o in options::OPTIONS {
-            if matches!(
-                o.tier,
-                options::Tier::RelaxesGate | options::Tier::Experimental
-            ) {
+            if o.tier.is_risky() {
                 s.set_option(o.id, false);
             }
         }
@@ -490,6 +492,16 @@ impl Settings {
 }
 
 /// A player profile id the native program gives out: `main`, `p2`..`p999`.
+/// G6: a start with these settings and this `settings.ini` is the declared
+/// console preset: no picture-changing row, option (of any tier: an
+/// exactness fix turned off counts) or profile field.
+pub fn start_is_preset(settings: &Settings, ini: &crate::engine::ini::IniDoc) -> bool {
+    graphics::picture_changes(ini).is_empty()
+        && settings.picture_options_on().is_empty()
+        && settings.profile_vars(false).is_empty()
+        && settings.profile_rows(false).is_empty()
+}
+
 pub fn valid_player(id: &str) -> bool {
     id == PLAYER_MAIN
         || (id.len() <= 4
@@ -509,6 +521,59 @@ fn parse_flag(v: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g6_counts_every_picture_change_whatever_its_tier() {
+        use crate::engine::ini::IniDoc;
+        let ini = IniDoc::default();
+        let mut s = Settings::default();
+        assert!(start_is_preset(&s, &ini));
+        // Same picture: tuning, input rows and a diagnostics knob keep G6.
+        s.set_option("audio_mmcss", true);
+        s.set_choice("gas_ramp", Some("300"));
+        s.set_choice("log_keep", Some("10"));
+        s.set_option("title_watchdog_off", true);
+        assert!(start_is_preset(&s, &ini));
+        // An exactness fix of the engine's turned off is a picture change.
+        for id in [
+            "tree_fix_off",
+            "d16_bias_off",
+            "far_fence_off",
+            "ultra_probe_atlas",
+            "fsr_ray_regen",
+            "rr_raw",
+            "fg_reset_guard",
+        ] {
+            let mut t = s.clone();
+            match options::find(id).unwrap().choices.first() {
+                Some((c, _)) => t.set_choice(id, Some(c)),
+                None => t.set_option(id, true),
+            }
+            assert_eq!(
+                start_is_preset(&t, &ini),
+                !options::find(id).unwrap().picture,
+                "{id}"
+            );
+        }
+        assert!(!options::find("fg_reset_guard").unwrap().picture);
+        // The new F10 rows of the Graphics page.
+        for line in [
+            "colour_strength = 90%",
+            "yellow_cast = 50%",
+            "tc_rt_bvh_distance = ultra",
+            "tc_chromatic_aberration = 0%",
+        ] {
+            let doc = IniDoc::parse(&format!("[picture]\n{line}\n"));
+            assert!(!start_is_preset(&s, &doc), "{line}");
+        }
+        let doc = IniDoc::parse("[picture]\nalert_runtime = off\ncolour_strength = default\n");
+        assert!(start_is_preset(&s, &doc));
+        // A safe start leaves the diagnostics out.
+        assert!(s.any_risky());
+        let safe = s.without_risky();
+        assert!(!safe.is_on("title_watchdog_off") && !safe.is_on("log_keep"));
+        assert!(safe.is_on("audio_mmcss"));
+    }
 
     #[test]
     fn a_fresh_config_is_fair() {

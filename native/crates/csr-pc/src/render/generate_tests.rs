@@ -113,6 +113,19 @@ fn xess_makes_what_its_swap_chain_offers_whatever_dlss_does() {
 }
 
 #[test]
+fn ditto_makes_one_to_a_frame_by_our_pacer_only() {
+    let (none, ditto, no_xess) = (Err("not an NVIDIA card".to_owned()), Ok(1), Err("not chosen".to_owned()));
+    assert_eq!(allowed_with((3, Generator::Ditto), &none, &no_xess, &ditto, NO_CHAIN), Ok(1));
+    assert_eq!(allowed_with((0, Generator::Ditto), &none, &no_xess, &ditto, NO_CHAIN), Ok(0));
+    let missing = Err("no amd_fidelityfx_dx12.dll".to_owned());
+    assert_eq!(allowed_with((1, Generator::Ditto), &none, &no_xess, &missing, NO_CHAIN), missing);
+    // Never on AMD's or Intel's swap chain: it waits for our buffers.
+    assert!(allowed_with((1, Generator::Ditto), &none, &no_xess, &ditto, AMDS).is_err());
+    assert!(allowed_with((1, Generator::Ditto), &none, &Ok(1), &ditto, INTELS).is_err());
+    assert_eq!(Generator::Ditto.name(), "DittoSR");
+}
+
+#[test]
 fn fsr_makes_one_to_a_frame_on_its_swap_chain_or_by_our_pacer() {
     let (none, fsr) = (Err("not an NVIDIA card".to_owned()), Ok(1));
     let no_xess = Err("not chosen".to_owned());
@@ -156,7 +169,7 @@ fn the_generator_not_said_is_dlss_where_the_driver_offers_it_else_fsr() {
     assert_eq!(generator_of(0, Some(&Ok(3))), Generator::Dlss);
     assert_eq!(generator_of(0, Some(&Err("an AMD card".into()))), Generator::Fsr);
     assert_eq!(generator_of(0, None), Generator::Fsr);
-    assert_eq!([1, 2, 3, 4].map(|n| generator_of(n, None)), [Generator::Dlss, Generator::Fsr, Generator::Xess, Generator::Mvfg]);
+    assert_eq!([1, 2, 3, 4, 5].map(|n| generator_of(n, None)), [Generator::Dlss, Generator::Fsr, Generator::Xess, Generator::Mvfg, Generator::Ditto]);
 }
 
 fn seen(asked: (u32, Generator), wanted: Result<u32, String>) -> Seen {
@@ -309,4 +322,31 @@ fn a_point_is_where_the_other_camera_sees_it() {
     assert!(View::of(&camera_at([0.0; 3], 0.0), [900.0, 0.1], fov, true).is_none());
     assert!(View::of(&camera_at([0.0; 3], 0.0), [900.0, 0.2], fov * 1.1, true).is_none());
     assert!(View::of(&camera_at([f32::NAN; 3], 0.0), [900.0, 0.2], fov, true).is_none());
+}
+
+#[test]
+fn history_starts_anew_after_100_ms_and_three_frames() {
+    let ms = |n: u64| Duration::from_millis(n);
+    // Over 100 ms, and over three usual frames.
+    assert!(!is_gap(ms(100), None));
+    assert!(is_gap(ms(101), None));
+    assert!(!is_gap(ms(99), Some(ms(33))));
+    assert!(is_gap(ms(101), Some(ms(33))));
+    assert!(!is_gap(ms(120), Some(ms(40))));
+    assert!(is_gap(ms(121), Some(ms(40))));
+    // The clock: the first frame has none before it; a steady 33 ms is no gap; a 150 ms hitch is, and leaves the usual time as it was.
+    let t = Instant::now();
+    let mut clock = GapClock::default();
+    assert_eq!(clock.step(t), None);
+    let mut at = t;
+    for _ in 0..20 {
+        at += ms(33);
+        assert_eq!(clock.step(at), None);
+    }
+    assert_eq!(clock.usual, Some(ms(33)));
+    at += ms(150);
+    assert_eq!(clock.step(at), Some(ms(150)));
+    assert_eq!(clock.usual, Some(ms(33)));
+    at += ms(33);
+    assert_eq!(clock.step(at), None);
 }

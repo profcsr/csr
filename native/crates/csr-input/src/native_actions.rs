@@ -1720,6 +1720,24 @@ fn vk_down(vk: u8) -> bool {
     if mnk::is_mouse_button(vk) { mnk::mouse_button_held(vk) } else { mnk::key_held(crate::keys::held(), vk) }
 }
 
+/// csr: the shoulder button the wheel presses on the weapon wheel while `wheel_radial_panels` is on (0: none), for the pad's sample.
+static PANEL_STEP: AtomicU32 = AtomicU32::new(0);
+
+/// csr: the shoulder button a wheel notch `dir` presses on the weapon wheel with the panels row on: up the panel before (LB), down the
+/// next (RB), as larp's `wheel_scroll_buttons`.
+fn panel_step(panels: bool, dir: Option<WheelDir>) -> u32 {
+    match dir.filter(|_| panels) {
+        Some(WheelDir::Up) => crate::pad::LEFT_SHOULDER,
+        Some(WheelDir::Down) => crate::pad::RIGHT_SHOULDER,
+        None => 0,
+    }
+}
+
+/// csr: what the wheel presses on the weapon wheel's panels now (`panel_step`).
+pub(crate) fn panel_buttons() -> u32 {
+    PANEL_STEP.load(Ordering::Relaxed)
+}
+
 unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, vehicle_seated: bool) {
     let in_world = in_world && cfg.enabled && crate::frame::is_the_games();
     let unlocked = mnk::user_unlocked();
@@ -1746,6 +1764,10 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
     // the item before / after in it, but as the triggers, which the clicks are
     // there, they do not cycle. So they press the wheel's notches' HUD actions.
     let radial_click = |vk: u8| radial && !unlocked && vk_down(vk);
+    // csr: wheel_radial_panels: on the weapon wheel the wheel's notches step its panels (LB / RB) instead of the items in one.
+    let panels = radial && crate::ways::on("wheel_radial_panels");
+    PANEL_STEP.store(panel_step(panels, wheel_dir), Ordering::Relaxed);
+    let wheel_dir = wheel_dir.filter(|_| !panels);
     let desired: [bool; SLOT_COUNT] = [
         wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
         wheel_dir == Some(WheelDir::Up) && !radial,   // SLOT_WHEEL_PREV_FOOT
@@ -1787,6 +1809,14 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_the_panels_row_the_wheel_steps_the_weapon_wheels_panels() {
+        assert_eq!(panel_step(true, Some(WheelDir::Up)), crate::pad::LEFT_SHOULDER);
+        assert_eq!(panel_step(true, Some(WheelDir::Down)), crate::pad::RIGHT_SHOULDER);
+        assert_eq!(panel_step(true, None), 0);
+        assert_eq!(panel_step(false, Some(WheelDir::Up)), 0, "off: the items in a panel, as before");
+    }
 
     #[test]
     fn layout_scan_uses_active_single_pad_inputs_and_prefers_the_original_button() {

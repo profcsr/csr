@@ -692,6 +692,10 @@ mod tests {
         assert_eq!(kills_go_on_for(rdna2, Some(" NONE "), Some("all")).as_deref(), Some("0"), "--kills wins");
         assert_eq!(kills_go_on_for(CARD, Some("c10e7d95d8266d2a"), None).as_deref(), Some("c10e7d95d8266d2a"));
         assert!(csr_translator::SWITCHES.contains(&KILLS_GO_ON), "in the pack's key");
+        // The picture options: a pack made without one is remade with it.
+        for picture in ["LARP_SHADOW_CLASSIFY_FIX", "LARP_RT_SHADOW_DENOISE_FIX", "LARP_GI_DISOCCLUSION_FIX", "LARP_HAZE_TIGHT_HISTORY", "LARP_EXACT_TRIG", "LARP_ROAD_NORMAL_GRADIENTS"] {
+            assert!(csr_translator::SWITCHES.contains(&picture), "{picture} in the pack's key");
+        }
     }
 
     /// Gates G4 and the renderer's layout are the defaults of the native pack: no loop cap, plain table words, and every program that traces

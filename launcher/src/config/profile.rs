@@ -93,8 +93,8 @@ const DENSITY_ROW: &[&str] = &[
     "0%", "10%", "25%", "40%", "50%", "65%", "75%", "85%", "100%", "125%", "150%",
 ];
 /// The frame generators the program's row offers (`frame_generator` of its
-/// settings: dlss, fsr, xess and mvfg).
-const GENERATOR_ROW: &[&str] = &["dlss", "fsr", "xess", "mvfg"];
+/// settings: dlss, fsr, xess, mvfg and DittoSR's).
+const GENERATOR_ROW: &[&str] = &["dlss", "fsr", "xess", "mvfg", "ditto"];
 
 /// What a field accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,13 +272,15 @@ pub const FIELDS: &[Field] = &[
     },
     values(
         "HUSTLER_FRAME_GENERATOR",
-        &["xess", "fsr", "dlss", "mvfg"],
+        &["xess", "fsr", "dlss", "mvfg", "ditto"],
         true,
     )
     .in_row(row_of("frame_generator", GENERATOR_ROW)),
     values("LARP_SHIFT_SPRINT_TOGGLE", &["1"], false),
     values("LARP_PAD_FIRST_PERSON", &["stick_clicks"], false),
     text("HUSTLER_SDL_PATH"),
+    // DittoSR's FidelityFX library, when not in `dittosr\` beside the program.
+    text("LARP_DITTOSR_PATH"),
     text("SDL_GAMECONTROLLERCONFIG"),
     // sov87's weather progression and season fix (no row: a variable).
     values("HUSTLER_WEATHER_FIX", &["1"], true),

@@ -54,7 +54,8 @@ impl File {
                 .map(|l| match entry(l).and_then(|(k, _)| crate::panels::f1::base::game::settings::renamed_key(k).map(|new| (k, new))) {
                     // An option's old key is read, and saved again, as its current one.
                     Some((old, new)) => l.replacen(old, new, 1),
-                    None => l.to_owned(),
+                    // (And those of our earlier larp's settings.ini, with their values as the current keys say them.)
+                    None => entry(l).and_then(|(k, v)| csr_game::settings::renamed_line(l, k, v)).unwrap_or_else(|| l.to_owned()),
                 })
                 .collect(),
         }

@@ -117,6 +117,24 @@ pub mod words {
     /// Frame generation's receipts: `FGASSOC_SUMMARY presents=... ; shown:
     /// real=n shown_generated=n dropped_generated=n no_receipt=n`.
     pub const FG: &str = "FGASSOC_SUMMARY ";
+    /// As the game ends: `card memory at the most: N MiB of a N MiB budget
+    /// (the least budget N MiB), over the budget in N of N looks`.
+    pub const CARD_MEMORY: &str = "card memory at the most: ";
+}
+
+/// The run's most card memory: `(most MiB, budget then MiB, looks over the
+/// budget, looks)`, from its line ([`words::CARD_MEMORY`]).
+pub fn card_memory_of(line: &str) -> Option<(u64, u64, u64, u64)> {
+    let (_, rest) = line.split_once(words::CARD_MEMORY)?;
+    let numbers: Vec<u64> = rest
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|w| !w.is_empty())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    match numbers[..] {
+        [most, budget, _least, over, looks] => Some((most, budget, over, looks)),
+        _ => None,
+    }
 }
 
 /// The program to start: the configured one, or the first of [`PROGRAMS`]
@@ -425,37 +443,202 @@ pub struct OptionRow {
     /// The `settings.ini` section (empty for the menu's file).
     pub section: &'static str,
     pub key: &'static str,
-    /// The row's word while the option is on, and the program's own word.
+    /// The row's word while the option is on (a choice option writes its
+    /// chosen value instead), and the program's own word.
     pub on: &'static str,
     pub off: &'static str,
 }
 
-/// The options written as rows: 16x filtering is the menu's `aniso` row
-/// (`menu_style.ini`; `0` is the engine's own filter), read at the start.
-pub const OPTION_ROWS: &[OptionRow] = &[OptionRow {
-    option: "anisotropy16",
-    file: RowFile::Menu,
-    section: "",
-    key: "aniso",
-    on: "16",
-    off: "0",
-}];
+const fn menu_row(
+    option: &'static str,
+    key: &'static str,
+    on: &'static str,
+    off: &'static str,
+) -> OptionRow {
+    OptionRow {
+        option,
+        file: RowFile::Menu,
+        section: "",
+        key,
+        on,
+        off,
+    }
+}
+
+/// A `settings.ini` row of the F10 menu: `on`, or `off` (an explicit off,
+/// so the program puts back what its `on` did).
+const fn f10_row(option: &'static str) -> OptionRow {
+    OptionRow {
+        option,
+        file: RowFile::Settings,
+        section: "picture",
+        key: option,
+        on: "on",
+        off: "off",
+    }
+}
+
+/// The options written as rows, never as variables, so the in-game menu
+/// keeps changing them: 16x filtering is the menu's `aniso` row
+/// (`menu_style.ini`; `0` is the engine's own filter); ReBAR off and the
+/// mouse and driving rows and every engine switch with an F1 start row
+/// (`panels/f1/extra.rs` STARTS, handed over by `panels/f1/base/begin.rs`)
+/// are F1 rows of `menu_style.ini`; the weather fix, AMD Ray Regeneration,
+/// full-grid reflections and OptiScaler are F10 rows of `settings.ini`. All
+/// read at the start.
+pub const OPTION_ROWS: &[OptionRow] = &[
+    menu_row("anisotropy16", "aniso", "16", "0"),
+    f10_row("weather_fix"),
+    f10_row("fsr_ray_regen"),
+    f10_row("full_reflections"),
+    f10_row("optiscaler"),
+    // `HUSTLER_GPU_UPLOAD`'s row (`LARP_NO_REBAR=1` is the same run).
+    menu_row("no_rebar", "rebar", "0", "1"),
+    menu_row("flight_mouse", "flight_mouse", "1", "0"),
+    menu_row("map_wheel_invert", "map_wheel_invert", "1", "0"),
+    menu_row("wheel_radial_panels", "wheel_radial_panels", "1", "0"),
+    menu_row("gas_ramp", "gas_ramp", "", "0"),
+    menu_row("smooth_steering", "smooth_steering", "", "0"),
+    menu_row("ads_sensitivity", "ads_sensitivity", "", "1"),
+    menu_row("stick_drag_range", "stick_drag_range", "", "0"),
+    // The F1 start rows of the engine's switches (each hands its variable
+    // over at the next start; empty leaves the switch at its own default).
+    // Off by default, the row's `1` while on:
+    menu_row("audio_mmcss", "audio_mmcss", "1", ""),
+    menu_row("dstorage_shield", "dstorage_shield", "1", ""),
+    menu_row("reshade", "reshade", "1", ""),
+    menu_row("hair_shadow_fix", "hair_shadow_fix", "1", ""),
+    menu_row("mip_bias_floor", "mip_bias_floor", "1", ""),
+    menu_row("rt_experimental", "rt_experimental", "1", ""),
+    menu_row("rain_linear", "rain_linear", "1", ""),
+    menu_row("allow_taa_off", "allow_taa_off", "1", ""),
+    menu_row("sampler_point_mip", "sampler_point_mip_aniso", "1", ""),
+    menu_row("dlss_mask_combine", "dlss_mask_combine", "1", ""),
+    menu_row("rr_sanitize", "rr_sanitize_color", "1", ""),
+    menu_row("rr_specular_motion", "rr_specular_motion", "1", ""),
+    menu_row("rr_water", "rr_water", "1", ""),
+    menu_row("fg_reset_guard", "fg_reset_guard", "1", ""),
+    menu_row("hdr_refresh", "hdr_refresh", "1", ""),
+    menu_row("audio_pacer_hires", "audio_pacer_hires", "1", ""),
+    menu_row("frame_waitable_timer", "frame_waitable_timer", "1", ""),
+    menu_row("load_hand_over", "load_hand_over", "1", ""),
+    menu_row("title_guards", "title_guards", "1", ""),
+    menu_row("fsr_rr_validation", "ray_regen_validation", "1", ""),
+    // The row of `LARP_RR_RAW` spells its default `0`:
+    menu_row("rr_raw", "rr_raw", "1", "0"),
+    // On by default, the row's `0` while the option is on:
+    menu_row("ime_keep", "ime_detach", "0", ""),
+    menu_row("open_as_set", "window_place", "0", ""),
+    menu_row("d16_bias_off", "d16_bias", "0", ""),
+    menu_row("far_fence_off", "window_fence", "0", ""),
+    menu_row("tree_fix_off", "tree_fix", "0", ""),
+    menu_row("reflection_tiles_off", "reflection_tiles", "0", ""),
+    menu_row(
+        "ultra_reflection_upscale_off",
+        "ultra_reflection_upscale",
+        "0",
+        "",
+    ),
+    menu_row("water_full_record_off", "water_full_record", "0", ""),
+    menu_row("dlss_jitter_area", "dlss_jitter_floor", "0", ""),
+    menu_row("entry_type_guard_off", "entry_type_guard", "0", ""),
+    menu_row("frame_batch_guard_off", "frame_batch_guard", "0", ""),
+    menu_row("pool_full_guard_off", "pool_full_guard", "0", ""),
+    menu_row("node_lock_pair_off", "node_lock_pair", "0", ""),
+    menu_row("scene_queue_room_off", "scene_queue_room", "0", ""),
+    menu_row("exit_game_off", "exit_game", "0", ""),
+    menu_row("mouse_reclaim_off", "mouse_reclaim", "0", ""),
+    menu_row("pad_taps_off", "pad_taps", "0", ""),
+    menu_row("jobpool_log_off", "jobpool_log", "0", ""),
+    menu_row("stall_removed_check_off", "stall_removed_check", "0", ""),
+    menu_row("title_watchdog_off", "title_watchdog", "0", ""),
+    // Choices, written as the row's own value:
+    menu_row("gpu_awake_light", "gpu_awake_light", "", ""),
+    menu_row("monitor", "monitor", "", ""),
+    menu_row("menu_keys", "menu_keys", "", ""),
+    menu_row("overlay_key", "overlay_key", "", ""),
+    menu_row("dlss_keep_sr", "dlss_keep_sr", "", ""),
+    menu_row("kept_textures", "kept_mib", "", ""),
+    menu_row("dstorage_memprio", "dstorage_memprio", "", ""),
+    menu_row("rt_ultra", "rt_ultra", "", ""),
+    menu_row("rain_sky", "rain_sky", "", ""),
+    menu_row("stream_speed_rule", "stream_speed_rule", "", ""),
+    menu_row("frame_warp_own", "frame_warp_own", "", ""),
+    menu_row("jobpool_scale", "jobpool_scale", "", ""),
+    menu_row("load_poll", "load_poll_us", "", ""),
+    menu_row("ultra_probe_atlas", "ultra_probe_atlas", "", ""),
+    menu_row("driver_cache_trim", "driver_cache_trim", "", ""),
+    menu_row("bg_mode", "d3d12_bg_mode", "", ""),
+    menu_row("view_finish_guard", "view_finish_guard", "", ""),
+    menu_row("fsr_rr_bypass", "ray_regen_bypass", "", ""),
+    menu_row("fsr_rr_diffuse_hit", "ray_regen_diffuse_hit", "", ""),
+    menu_row("fsr_rr_max_radiance", "ray_regen_max_radiance", "", ""),
+    menu_row("fsr_rr_split", "ray_regen_split", "", ""),
+    menu_row("fsr_rr_stability", "ray_regen_stability", "", ""),
+    menu_row("rain_exponent", "rain_linear_exp", "", ""),
+    menu_row("node_wait", "node_wait_s", "", ""),
+    menu_row("stall_watch", "stall_s", "", ""),
+    menu_row("kept_seconds", "kept_seconds", "", ""),
+];
+
+/// The option's row, if it is one.
+pub fn row_of_option(option: &str) -> Option<&'static OptionRow> {
+    OPTION_ROWS.iter().find(|r| r.option == option)
+}
 
 /// The row change for an option turned `on` or off (`None`: not a row).
+/// A choice option turned on takes its first choice's value here.
 pub fn option_row(option: &str, on: bool) -> Option<RowChange> {
-    let r = OPTION_ROWS.iter().find(|r| r.option == option)?;
-    Some((
-        r.file,
-        r.section,
-        r.key,
-        if on { r.on } else { r.off }.to_string(),
-    ))
+    let r = row_of_option(option)?;
+    let o = crate::config::options::find(option)?;
+    let word = match (on, o.choices.first()) {
+        (false, _) => r.off,
+        (true, Some((_, v))) => v,
+        (true, None) => r.on,
+    };
+    Some((r.file, r.section, r.key, word.to_string()))
+}
+
+/// The row change for a choice option set to `choice` (`None`: off, the
+/// program's own word).
+pub fn option_choice_row(option: &str, choice: Option<&str>) -> Option<RowChange> {
+    let r = row_of_option(option)?;
+    let o = crate::config::options::find(option)?;
+    let word = match choice {
+        None => r.off,
+        Some(c) => o.choice_value(c)?,
+    };
+    Some((r.file, r.section, r.key, word.to_string()))
+}
+
+/// The word the option's row has while the settings have it as they are.
+fn row_word(r: &OptionRow, settings: &Settings) -> &'static str {
+    let Some(o) = crate::config::options::find(r.option) else {
+        return r.off;
+    };
+    if !settings.is_on(o.id) {
+        return r.off;
+    }
+    match settings.choice_of(o.id).and_then(|c| o.choice_value(c)) {
+        Some(v) => v,
+        None => r.on,
+    }
+}
+
+/// Whether a row's word is one the option writes while on.
+fn is_on_word(r: &OptionRow, word: &str) -> bool {
+    let word = word.trim();
+    match crate::config::options::find(r.option) {
+        Some(o) if !o.choices.is_empty() => o.choices.iter().any(|(_, v)| *v == word),
+        _ => word == r.on,
+    }
 }
 
 /// The option rows a start writes: an option on gets its word; one off puts
-/// back the program's own where the file still holds the option's word.
-/// After a session the options follow the files ([`sync_options`]), so a
-/// row at the option's word with the option off was turned off here since.
+/// back the program's own where the file still holds one of the option's
+/// words. After a session the options follow the files ([`sync_options`]),
+/// so a row at the option's word with the option off was turned off here
+/// since.
 fn option_start_rows(
     settings: &Settings,
     word: impl Fn(RowFile, &str) -> Option<String>,
@@ -464,8 +647,8 @@ fn option_start_rows(
         .iter()
         .filter_map(|r| {
             let on = settings.is_on(r.option);
-            let held = word(r.file, r.key).is_some_and(|w| w.trim() == r.on);
-            (on || held).then(|| option_row(r.option, on)).flatten()
+            let held = word(r.file, r.key).is_some_and(|w| is_on_word(r, &w));
+            (on || held).then(|| (r.file, r.section, r.key, row_word(r, settings).to_string()))
         })
         .collect()
 }
@@ -474,7 +657,9 @@ fn option_start_rows(
 /// profile's rows (while it is on; written after, so a profile field wins
 /// over an option of the same row), and the intro skipped when the
 /// launcher skips it and the settings file leaves it at the program's own
-/// value. `settings_doc` and `menu_doc` are the files as they are now.
+/// value. `settings_doc` and `menu_doc` are the files as they are now. A
+/// safe start leaves the options beyond safe tuning out, so their rows get
+/// the program's own words ([`Settings::without_risky`]).
 pub fn start_rows(
     settings: &Settings,
     safe: bool,
@@ -482,7 +667,12 @@ pub fn start_rows(
     menu_doc: &IniDoc,
 ) -> Vec<RowChange> {
     let mut out = Vec::new();
-    out.extend(option_start_rows(settings, |file, key| {
+    let options = if safe {
+        settings.without_risky()
+    } else {
+        settings.clone()
+    };
+    out.extend(option_start_rows(&options, |file, key| {
         match file {
             RowFile::Settings => settings_doc,
             RowFile::Menu => menu_doc,
@@ -534,20 +724,34 @@ pub fn sync_profile(settings: &mut Settings, title_data: &Path) -> bool {
 
 /// After a session: each option written as a row ([`OPTION_ROWS`]) takes
 /// what its row says now (on at its word, off at any other; a file with no
-/// line leaves it), so a change made in the game's menu stays. Returns
-/// whether an option changed.
-pub fn sync_options(settings: &mut Settings, title_data: &Path) -> bool {
+/// line leaves it), so a change made in the game's menu stays. After a safe
+/// start (`safe`) the options it left out stay as they are: the next start
+/// writes them again. Returns whether an option changed.
+pub fn sync_options(settings: &mut Settings, title_data: &Path, safe: bool) -> bool {
     let mut changed = false;
     for r in OPTION_ROWS {
         let doc = IniDoc::load(&row_file(title_data, r.file)).unwrap_or_default();
         let Some(word) = doc.get(r.key) else {
             continue;
         };
-        let on = word.trim() == r.on;
-        if settings.is_on(r.option) != on {
-            settings.set_option(r.option, on);
-            changed = true;
+        let Some(o) = crate::config::options::find(r.option) else {
+            continue;
+        };
+        if safe && o.tier.is_risky() {
+            continue;
         }
+        let before = (settings.is_on(o.id), settings.choice_of(o.id));
+        if o.choices.is_empty() {
+            settings.set_option(o.id, word.trim() == r.on);
+        } else {
+            let picked = o
+                .choices
+                .iter()
+                .find(|(_, v)| *v == word.trim())
+                .map(|(c, _)| *c);
+            settings.set_choice(o.id, picked);
+        }
+        changed |= (settings.is_on(o.id), settings.choice_of(o.id)) != before;
     }
     changed
 }
@@ -853,6 +1057,163 @@ pub fn receipts_of(line: &str) -> Option<Receipts> {
     })
 }
 
+/// The F1 start rows of the native program that hand an engine switch over
+/// at the next start, copied from csr's `panels/f1/extra.rs` STARTS
+/// (`Store::Menu`, `first: Some(..)`) and `panels/f1/base/begin.rs` ROWS: the
+/// row, its switch and its values (the first is the row's default; empty
+/// leaves the switch unset, at its own default).
+#[cfg(test)]
+pub(crate) const F1_START_ROWS: &[(&str, &str, &[&str])] = &[
+    ("rr_raw", "LARP_RR_RAW", &["0", "1"]),
+    ("allow_taa_off", "LARP_ALLOW_TAA_OFF", &["", "1"]),
+    ("mip_bias_floor", "LARP_MIP_BIAS_FLOOR", &["", "1"]),
+    ("tree_fix", "LARP_TREE_FIX", &["", "0"]),
+    (
+        "sampler_point_mip_aniso",
+        "LARP_SAMPLER_POINT_MIP_ANISO",
+        &["", "1"],
+    ),
+    ("window_fence", "LARP_WINDOW_FENCE", &["", "0"]),
+    ("rt_ultra", "LARP_RT_ULTRA", &["", "crisp", "max", "raw"]),
+    ("rt_experimental", "LARP_RT_EXPERIMENTAL", &["", "1"]),
+    ("reflection_tiles", "LARP_REFLECTION_TILES", &["", "0"]),
+    (
+        "ultra_reflection_upscale",
+        "LARP_ULTRA_REFLECTION_UPSCALE",
+        &["", "0"],
+    ),
+    ("ultra_probe_atlas", "LARP_ULTRA_PROBE_ATLAS", &["", "32"]),
+    ("rr_water", "LARP_RR_WATER", &["", "1"]),
+    ("rr_specular_motion", "LARP_RR_SPECULAR_MOTION", &["", "1"]),
+    ("rr_sanitize_color", "LARP_RR_SANITIZE_COLOR", &["", "1"]),
+    ("dlss_mask_combine", "LARP_DLSS_MASK_COMBINE", &["", "1"]),
+    ("dlss_jitter_floor", "LARP_DLSS_JITTER_FLOOR", &["", "0"]),
+    ("dlss_keep_sr", "LARP_DLSS_KEEP_SR", &["", "1", "0"]),
+    ("monitor", "LARP_MONITOR", &["", "2", "3", "4"]),
+    ("window_place", "LARP_WINDOW_PLACE", &["", "0"]),
+    ("hdr_refresh", "LARP_HDR_REFRESH", &["", "1"]),
+    ("reshade", "LARP_RESHADE", &["", "1"]),
+    ("rain_sky", "LARP_WEATHER_RAIN_SKY", &["", "1", "36"]),
+    ("rain_linear", "LARP_WEATHER_RAIN_LINEAR", &["", "1"]),
+    ("exit_game", "LARP_EXIT_GAME", &["", "0"]),
+    (
+        "gpu_awake_light",
+        "LARP_GPU_AWAKE_LIGHT",
+        &["", "1", "count"],
+    ),
+    ("audio_mmcss", "LARP_AUDIO_MMCSS", &["", "1"]),
+    (
+        "menu_keys",
+        "LARP_MENU_KEYS",
+        &["", "F10,F1", "F11,F10", "F1,F11"],
+    ),
+    ("overlay_key", "LARP_OVERLAY_KEY", &["", "F11", "F2", "F3"]),
+    ("frame_warp_own", "LARP_FRAME_WARP_OWN", &["", "1", "0"]),
+    ("fg_reset_guard", "LARP_FG_RESET_GUARD", &["", "1"]),
+    (
+        "frame_waitable_timer",
+        "LARP_FRAME_WAITABLE_TIMER",
+        &["", "1"],
+    ),
+    ("mouse_reclaim", "LARP_MOUSE_RECLAIM", &["", "0"]),
+    ("ime_detach", "LARP_IME_DETACH", &["", "0"]),
+    ("pad_taps", "LARP_PAD_TAPS", &["", "0"]),
+    (
+        "kept_mib",
+        "LARP_PC_RENDER_KEPT_MIB",
+        &["", "auto", "1024", "2048", "4096"],
+    ),
+    (
+        "kept_seconds",
+        "LARP_PC_RENDER_KEPT_SECONDS",
+        &["", "60", "600"],
+    ),
+    (
+        "stream_speed_rule",
+        "LARP_STREAM_SPEED_RULE",
+        &["", "soft", "off"],
+    ),
+    ("hair_shadow_fix", "LARP_HAIR_SHADOW_FIX", &["", "1"]),
+    ("d16_bias", "LARP_D16_BIAS", &["", "0"]),
+    ("frame_batch_guard", "LARP_FRAME_BATCH_GUARD", &["", "0"]),
+    ("node_lock_pair", "LARP_NODE_LOCK_PAIR", &["", "0"]),
+    ("node_wait_s", "LARP_NODE_WAIT_S", &["", "30", "60", "0"]),
+    ("stall_s", "LARP_STALL_S", &["", "60", "0"]),
+    (
+        "stall_removed_check",
+        "LARP_STALL_REMOVED_CHECK",
+        &["", "0"],
+    ),
+    ("pool_full_guard", "LARP_POOL_FULL_GUARD", &["", "0"]),
+    ("entry_type_guard", "LARP_ENTRY_TYPE_GUARD", &["", "0"]),
+    ("scene_queue_room", "LARP_SCENE_QUEUE_ROOM", &["", "0"]),
+    ("title_watchdog", "LARP_TITLE_WATCHDOG", &["", "0"]),
+    ("title_guards", "LARP_TITLE_GUARDS", &["", "1"]),
+    (
+        "view_finish_guard",
+        "LARP_VIEW_FINISH_GUARD",
+        &["", "1", "report"],
+    ),
+    ("water_full_record", "LARP_WATER_FULL_RECORD", &["", "0"]),
+    ("jobpool_log", "LARP_JOBPOOL_LOG", &["", "0"]),
+    ("jobpool_scale", "LARP_JOBPOOL_SCALE", &["", "2", "3", "4"]),
+    ("load_hand_over", "LARP_LOAD_HAND_OVER", &["", "1"]),
+    ("load_poll_us", "LARP_LOAD_POLL_US", &["", "800", "500"]),
+    ("audio_pacer_hires", "LARP_AUDIO_PACER_HIRES", &["", "1"]),
+    (
+        "dstorage_memprio",
+        "LARP_DSTORAGE_MEMPRIO",
+        &["", "low", "verylow"],
+    ),
+    ("dstorage_shield", "LARP_DSTORAGE_SHIELD", &["", "1"]),
+    (
+        "d3d12_bg_mode",
+        "LARP_D3D12_BG_MODE",
+        &["", "default", "allowed", "no-profiling", "no-work"],
+    ),
+    (
+        "driver_cache_trim",
+        "LARP_DRIVER_CACHE_TRIM",
+        &["", "1", "0"],
+    ),
+    ("frame_times", "LARP_FRAME_TIMES", &["", "1"]),
+    (
+        "rain_linear_exp",
+        "LARP_WEATHER_RAIN_LINEAR_EXP",
+        &["", "0.25", "0.75"],
+    ),
+    (
+        "ray_regen_split",
+        "LARP_FSR_RAY_REGEN_SPLIT",
+        &["", "albedo", "specular"],
+    ),
+    (
+        "ray_regen_stability",
+        "LARP_FSR_RAY_REGEN_STABILITY",
+        &["", "0", "0.25", "0.75", "1"],
+    ),
+    (
+        "ray_regen_max_radiance",
+        "LARP_FSR_RAY_REGEN_MAX_RADIANCE",
+        &["", "0", "50", "200", "1000"],
+    ),
+    (
+        "ray_regen_diffuse_hit",
+        "LARP_FSR_RAY_REGEN_DIFFUSE_HIT",
+        &["", "5", "20", "50"],
+    ),
+    (
+        "ray_regen_bypass",
+        "LARP_FSR_RAY_REGEN_BYPASS",
+        &["", "0", "2", "4"],
+    ),
+    (
+        "ray_regen_validation",
+        "LARP_FSR_RAY_REGEN_VALIDATION",
+        &["", "1"],
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,11 +1482,201 @@ mod tests {
         assert_eq!(last.3, "8");
         // After a session the option follows the row.
         std::fs::write(dir.join(MENU_FILE), "aniso = 4\n").unwrap();
-        assert!(sync_options(&mut s, &dir));
+        assert!(sync_options(&mut s, &dir, false));
         assert!(!s.is_on("anisotropy16"));
         std::fs::write(dir.join(MENU_FILE), "aniso = 16\n").unwrap();
-        assert!(sync_options(&mut s, &dir) && s.is_on("anisotropy16"));
-        assert!(!sync_options(&mut s, &dir));
+        assert!(sync_options(&mut s, &dir, false) && s.is_on("anisotropy16"));
+        assert!(!sync_options(&mut s, &dir, false));
+    }
+
+    #[test]
+    fn menu_row_options_are_written_as_their_rows_never_as_variables() {
+        let dir = test_dir("native-more-option-rows");
+        let layout = Layout::at(&dir);
+        let mut s = Settings {
+            skip_intro: false,
+            ..Default::default()
+        };
+        s.set_choice("gas_ramp", Some("300"));
+        s.set_option("optiscaler", true);
+        s.set_option("no_rebar", true);
+        s.set_option("weather_fix", true);
+        s.set_option("reshade", true);
+        s.set_option("open_as_set", true);
+        s.set_option("tree_fix_off", true);
+        s.set_choice("rt_ultra", Some("max"));
+        s.set_choice("menu_keys", Some("f10_f1"));
+        let none = IniDoc::default();
+        let rows = start_rows(&s, false, &none, &none);
+        for want in [
+            (RowFile::Menu, "", "gas_ramp", "300"),
+            (RowFile::Menu, "", "rebar", "0"),
+            (RowFile::Menu, "", "reshade", "1"),
+            (RowFile::Menu, "", "window_place", "0"),
+            (RowFile::Menu, "", "tree_fix", "0"),
+            (RowFile::Menu, "", "rt_ultra", "max"),
+            (RowFile::Menu, "", "menu_keys", "F10,F1"),
+            (RowFile::Settings, "picture", "optiscaler", "on"),
+            (RowFile::Settings, "picture", "weather_fix", "on"),
+        ] {
+            assert!(
+                rows.contains(&(want.0, want.1, want.2, want.3.to_string())),
+                "{want:?} in {rows:?}"
+            );
+        }
+        let program = layout.bin().join("csr.exe");
+        let vars =
+            crate::engine::env::env_vars(&s, &layout, crate::engine::env::Mode::Play, &program);
+        for held in [
+            "LARP_GAS_RAMP",
+            "LARP_OPTISCALER",
+            "HUSTLER_GPU_UPLOAD",
+            "LARP_NO_REBAR",
+            "HUSTLER_WEATHER_FIX",
+            "LARP_RESHADE",
+            "LARP_WINDOW_PLACE",
+            "LARP_TREE_FIX",
+            "LARP_RT_ULTRA",
+            "LARP_MENU_KEYS",
+        ] {
+            assert!(vars.iter().all(|(k, _)| k != held), "{held}");
+        }
+        assert!(write_rows(&dir, &rows).unwrap());
+        // Turned off here: the switch's own default (the row's empty value).
+        let mut off = s.clone();
+        off.set_option("tree_fix_off", false);
+        off.set_choice("rt_ultra", None);
+        let read = |f| IniDoc::load(&row_file(&dir, f)).unwrap();
+        let back = start_rows(&off, false, &read(RowFile::Settings), &read(RowFile::Menu));
+        for key in ["tree_fix", "rt_ultra"] {
+            assert!(
+                back.contains(&(RowFile::Menu, "", key, String::new())),
+                "{key} in {back:?}"
+            );
+        }
+        // Turned off here: the program's own words come back.
+        s.set_choice("gas_ramp", None);
+        s.set_option("optiscaler", false);
+        let read = |f| IniDoc::load(&row_file(&dir, f)).unwrap();
+        let rows = start_rows(&s, false, &read(RowFile::Settings), &read(RowFile::Menu));
+        assert!(rows.contains(&(RowFile::Menu, "", "gas_ramp", "0".to_string())));
+        assert!(rows.contains(&(
+            RowFile::Settings,
+            "picture",
+            "optiscaler",
+            "off".to_string()
+        )));
+        assert_eq!(
+            option_choice_row("gas_ramp", Some("150")),
+            Some((RowFile::Menu, "", "gas_ramp", "150".to_string()))
+        );
+        assert_eq!(option_choice_row("gas_ramp", Some("7")), None);
+        // After a session the options follow what F1 and F10 say.
+        std::fs::write(dir.join(MENU_FILE), "gas_ramp = 800\nrebar = 1\n").unwrap();
+        std::fs::write(dir.join(SETTINGS_FILE), "[picture]\noptiscaler = on\n").unwrap();
+        assert!(sync_options(&mut s, &dir, false));
+        assert_eq!(s.choice_of("gas_ramp"), Some("800"));
+        assert!(s.is_on("optiscaler") && !s.is_on("no_rebar"));
+        assert!(!sync_options(&mut s, &dir, false));
+        std::fs::write(dir.join(MENU_FILE), "gas_ramp = 0\n").unwrap();
+        assert!(sync_options(&mut s, &dir, false) && !s.is_on("gas_ramp"));
+        // An engine switch's start row: F1's value is the option's, its
+        // empty default is the option off.
+        std::fs::write(
+            dir.join(MENU_FILE),
+            "tree_fix = 0\nrt_ultra = raw\nreshade = \n",
+        )
+        .unwrap();
+        assert!(sync_options(&mut s, &dir, false));
+        assert!(s.is_on("tree_fix_off") && !s.is_on("reshade"));
+        assert_eq!(s.choice_of("rt_ultra"), Some("raw"));
+        std::fs::write(dir.join(MENU_FILE), "tree_fix = \nrt_ultra = \n").unwrap();
+        assert!(sync_options(&mut s, &dir, false));
+        assert!(!s.is_on("tree_fix_off") && !s.is_on("rt_ultra"));
+    }
+
+    /// Every launcher option for a switch that has an F1 start row
+    /// ([`F1_START_ROWS`]) is that row, never the variable (which would fix
+    /// the row in F1 and F10): its words are the row's own, off is the row's
+    /// default, and it shows "In F1 too". The frame times row's switch is
+    /// set by the launcher itself (its own frame-time file), never an option.
+    #[test]
+    fn every_switch_with_an_f1_start_row_is_written_as_that_row() {
+        use crate::config::options::OPTIONS;
+        let mut rows = 0;
+        for &(key, switch, values) in F1_START_ROWS {
+            for o in OPTIONS {
+                assert!(
+                    o.vars.iter().all(|(k, _)| *k != switch),
+                    "{}: {switch}",
+                    o.id
+                );
+            }
+            let of: Vec<_> = OPTION_ROWS.iter().filter(|r| r.key == key).collect();
+            if switch == FRAME_TIMES {
+                assert!(of.is_empty(), "{key}");
+                continue;
+            }
+            assert_eq!(of.len(), 1, "{key}: one option");
+            let r = of[0];
+            assert_eq!(r.file, RowFile::Menu, "{key}");
+            assert_eq!(r.off, values[0], "{key}: off is the row's default");
+            let o = crate::config::options::find(r.option).unwrap();
+            let words: Vec<&str> = if o.choices.is_empty() {
+                vec![r.on]
+            } else {
+                o.choices.iter().map(|(_, v)| *v).collect()
+            };
+            for w in words {
+                assert!(
+                    w != values[0] && values.contains(&w),
+                    "{key} = {w}: a value of the row's, not its default"
+                );
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 67);
+    }
+
+    /// A safe start leaves the options beyond safe tuning out, rows too, and
+    /// the session after it does not turn them off: the next start has them.
+    #[test]
+    fn a_safe_start_leaves_the_risky_rows_out() {
+        let dir = test_dir("native-safe-option-rows");
+        let mut s = Settings::default();
+        s.set_option("fg_reset_guard", true);
+        s.set_option("title_watchdog_off", true);
+        s.set_option("audio_mmcss", true);
+        let none = IniDoc::default();
+        let rows = start_rows(&s, false, &none, &none);
+        for (key, word) in [
+            ("fg_reset_guard", "1"),
+            ("title_watchdog", "0"),
+            ("audio_mmcss", "1"),
+        ] {
+            assert!(
+                rows.contains(&(RowFile::Menu, "", key, word.to_string())),
+                "{key}"
+            );
+        }
+        let held = IniDoc::parse("fg_reset_guard = 1\ntitle_watchdog = 0\naudio_mmcss = 1\n");
+        let safe = start_rows(&s, true, &none, &held);
+        for (key, word) in [
+            ("fg_reset_guard", ""),
+            ("title_watchdog", ""),
+            ("audio_mmcss", "1"),
+        ] {
+            assert!(
+                safe.contains(&(RowFile::Menu, "", key, word.to_string())),
+                "{key} in {safe:?}"
+            );
+        }
+        assert!(write_rows(&dir, &safe).unwrap());
+        assert!(!sync_options(&mut s, &dir, true));
+        assert!(
+            s.is_on("fg_reset_guard") && s.is_on("title_watchdog_off") && s.is_on("audio_mmcss")
+        );
+        assert!(sync_options(&mut s, &dir, false) && !s.is_on("fg_reset_guard"));
     }
 
     /// Every row the launcher writes is spelled as the native program reads
@@ -1155,6 +1706,31 @@ mod tests {
                 &["", "2000", "2200", "2500", "3000", "4000", "5000", "6000"],
             ),
             ("ram_trim", &["driver-cache", "soft", "whole", "off"]),
+            ("rebar", &["1", "0"]),
+            ("flight_mouse", &["0", "1"]),
+            ("map_wheel_invert", &["0", "1"]),
+            ("wheel_radial_panels", &["0", "1"]),
+            ("gas_ramp", &["0", "300", "150", "500", "800", "1200"]),
+            ("smooth_steering", &["0", "120", "60", "200", "300"]),
+            (
+                "ads_sensitivity",
+                &[
+                    "1", "0.5", "0.6", "0.7", "0.8", "0.9", "1.1", "1.25", "1.5", "2",
+                ],
+            ),
+            (
+                "stick_drag_range",
+                &["0", "200", "400", "800", "1600", "3200"],
+            ),
+        ];
+        // The F10 rows of `settings.ini` an option writes that the Graphics
+        // page does not show (the option is their one control here), as the
+        // native program's settings table has them (`csr-game` `settings.rs`).
+        const OPTION_SETTINGS_ROWS: &[(&str, &[&str])] = &[
+            ("weather_fix", &["default", "off", "on"]),
+            ("fsr_ray_regen", &["default", "off", "on"]),
+            ("full_reflections", &["default", "off", "on"]),
+            ("optiscaler", &["default", "off", "on"]),
         ];
         assert_eq!(
             (SETTINGS_FILE, MENU_FILE),
@@ -1163,13 +1739,29 @@ mod tests {
         let check = |file: RowFile, section: &str, key: &str, word: &str| match file {
             RowFile::Menu => {
                 assert_eq!(section, "", "{key}: the menu's file has no sections");
-                let (_, words) = MENU_ROWS
+                let words = MENU_ROWS
                     .iter()
                     .find(|(k, _)| *k == key)
+                    .map(|(_, w)| *w)
+                    .or_else(|| {
+                        F1_START_ROWS
+                            .iter()
+                            .find(|(k, ..)| *k == key)
+                            .map(|(.., w)| *w)
+                    })
                     .unwrap_or_else(|| panic!("{key}: no row of the menu's file"));
                 assert!(words.contains(&word), "{key} = {word}");
             }
             RowFile::Settings => {
+                if let Some((_, words)) = OPTION_SETTINGS_ROWS.iter().find(|(k, _)| *k == key) {
+                    assert_eq!(section, "picture", "{key}");
+                    assert!(words.contains(&word), "{key} = {word}");
+                    assert!(
+                        crate::config::graphics::find(key).is_none(),
+                        "{key}: two controls"
+                    );
+                    return;
+                }
                 let row = crate::config::graphics::find(key)
                     .unwrap_or_else(|| panic!("{key}: no row of the settings file"));
                 assert_eq!(row.section, section, "{key}");
@@ -1188,8 +1780,26 @@ mod tests {
             }
         }
         for r in OPTION_ROWS {
-            check(r.file, r.section, r.key, r.on);
+            let o = crate::config::options::find(r.option).expect(r.option);
+            if o.choices.is_empty() {
+                check(r.file, r.section, r.key, r.on);
+            } else {
+                assert!(
+                    r.on.is_empty(),
+                    "{}: a choice row writes its choices",
+                    r.option
+                );
+                for (_, v) in o.choices {
+                    check(r.file, r.section, r.key, v);
+                }
+            }
             check(r.file, r.section, r.key, r.off);
+            // A row is never also a variable of the option (it would hold the row).
+            assert!(
+                o.vars.is_empty() || r.option == "anisotropy16",
+                "{}",
+                r.option
+            );
         }
     }
 

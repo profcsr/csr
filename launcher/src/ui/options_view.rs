@@ -246,6 +246,15 @@ impl App {
                                 )
                                 .on_hover_text(tr(g.key()));
                             }
+                            // A row of the in-game menu too: both change the same line.
+                            if let Some(r) = crate::engine::native::row_of_option(o.id) {
+                                let menu = match r.file {
+                                    crate::config::profile::RowFile::Settings => "options.in_f10",
+                                    crate::config::profile::RowFile::Menu => "options.in_f1",
+                                };
+                                widgets::badge(ui, tr(menu), Tone::Neutral)
+                                    .on_hover_text(tr("options.in_menu.tip"));
+                            }
                             if o.keyed {
                                 widgets::badge_icon(
                                     ui,
@@ -299,14 +308,15 @@ impl App {
             self.settings.set_option(id, on);
             rows.extend(crate::engine::native::option_row(id, on));
         }
+        for (id, v) in picks {
+            self.settings.set_choice(id, v.as_deref());
+            rows.extend(crate::engine::native::option_choice_row(id, v.as_deref()));
+        }
         if !rows.is_empty() {
             let dir = self.folders.title_data(&self.settings.game_folder());
             if let Err(e) = crate::engine::native::write_rows(&dir, &rows) {
                 self.error(trf("err.settings_save", &[("err", &e.to_string())]));
             }
-        }
-        for (id, v) in picks {
-            self.settings.set_choice(id, v.as_deref());
         }
     }
 
@@ -856,6 +866,7 @@ fn tier_tone(t: Tier) -> (char, Tone) {
         Tier::ChangesPicture => (theme::icon::DISPLAY, Tone::Neutral),
         Tier::RelaxesGate => (theme::icon::WARNING, Tone::Warn),
         Tier::Experimental => (theme::icon::SCIENCE, Tone::Bad),
+        Tier::Diagnostics => (theme::icon::FACT_CHECK, Tone::Neutral),
     }
 }
 

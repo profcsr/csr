@@ -1079,7 +1079,7 @@ mod host {
         HidD_GetSerialNumberString, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+        CloseHandle, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
         INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
@@ -1478,6 +1478,84 @@ mod host {
         }
     }
 
+    /// csr: what a report on its way sets once it is out.
+    #[derive(Clone, Copy)]
+    struct Sent {
+        motors: (u16, u16),
+        triggers: Triggers,
+        lightbar: Option<[u8; 3]>,
+        haptics_mode: bool,
+        path: AudioPath,
+        need_path: bool,
+    }
+
+    /// csr: one output report on its way to a pad, written with its own `OVERLAPPED` (both boxed: the system writes from and into them
+    /// until the write ends). Dropped, a write still under way is cancelled and waited for, so nothing reads the report afterwards. From
+    /// tequila dbc058a, GPL-3.0-or-later.
+    struct Outgoing {
+        handle: HANDLE,
+        overlapped: Box<OVERLAPPED>,
+        report: Vec<u8>,
+        since: Instant,
+        what: Sent,
+        done: std::cell::Cell<bool>,
+    }
+
+    impl Outgoing {
+        /// Starts writing `report`; `Err(went)` when it is over at once (out, or refused).
+        fn start(handle: HANDLE, event: HANDLE, report: Vec<u8>, what: Sent) -> Result<Outgoing, bool> {
+            // SAFETY: plain data; only the event is set.
+            let mut overlapped: Box<OVERLAPPED> = Box::new(unsafe { std::mem::zeroed() });
+            overlapped.hEvent = event;
+            // SAFETY: a manual-reset event of this reader's, cleared for this write.
+            unsafe { windows_sys::Win32::System::Threading::ResetEvent(event) };
+            let out = Outgoing { handle, overlapped, report, since: Instant::now(), what, done: std::cell::Cell::new(false) };
+            // SAFETY: the report and the `OVERLAPPED` are boxed and live in `out` until the write has ended (its `Drop`).
+            let started = unsafe { WriteFile(handle, out.report.as_ptr(), out.report.len() as u32, std::ptr::null_mut(), &*out.overlapped as *const OVERLAPPED as *mut OVERLAPPED) };
+            if started != 0 {
+                out.done.set(true);
+                return Err(true);
+            }
+            // SAFETY: plain query.
+            if unsafe { GetLastError() } != ERROR_IO_PENDING {
+                out.done.set(true);
+                return Err(false);
+            }
+            Ok(out)
+        }
+
+        /// Whether the write is over: `Some(true)` out, `Some(false)` failed, `None` still under way. Never waits.
+        fn poll(&self) -> Option<bool> {
+            let mut put = 0;
+            // SAFETY: the write this started, its `OVERLAPPED` alive; no wait.
+            if unsafe { GetOverlappedResultEx(self.handle, &*self.overlapped, &mut put, 0, 0) } != 0 {
+                self.done.set(true);
+                return Some(true);
+            }
+            // SAFETY: plain query.
+            let error = unsafe { GetLastError() };
+            if error == ERROR_IO_INCOMPLETE || error == WAIT_TIMEOUT {
+                return None;
+            }
+            self.done.set(true);
+            Some(false)
+        }
+    }
+
+    impl Drop for Outgoing {
+        fn drop(&mut self) {
+            if self.done.get() {
+                return;
+            }
+            let mut put = 0;
+            // SAFETY: cancel the write and wait for it to end, so nothing reads the report once it is freed.
+            unsafe {
+                CancelIoEx(self.handle, &*self.overlapped);
+                GetOverlappedResult(self.handle, &*self.overlapped, &mut put, 1);
+            }
+        }
+    }
+
     /// Writes one output report, waiting at most [`WRITE_MS`] for it;
     /// `false` when it did not go out (the reader then notices a pad that
     /// went away on its own).
@@ -1703,6 +1781,8 @@ mod host {
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects.
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        // csr: the report on its way, if one is (cancelled and waited for when dropped, before the handle is closed).
+        let mut outgoing: Option<Outgoing> = None;
         let why = 'pad: loop {
             if RELEASING.load(Ordering::Acquire) {
                 break 'pad "exiting";
@@ -1724,7 +1804,23 @@ mod host {
             let need_mode = haptics_mode != sent_haptics_mode;
             let wanted_path = if wired_dualsense { audio_path(crate::speaker::ready(), headphones) } else { AudioPath::Jack };
             let need_path = wanted_path != sent_path;
-            if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar || need_mode || need_path)
+            // csr: one output report out at a time, never waited for here: the reader goes on reading while it goes, and the newest
+            // feedback goes once the last is out (tequila dbc058a).
+            let mut went = None;
+            if let Some(out) = &outgoing {
+                match out.poll() {
+                    Some(ok) => went = Some((ok, out.what)),
+                    None if out.since.elapsed() >= Duration::from_millis(u64::from(WRITE_MS)) => went = Some((false, out.what)),
+                    None => {}
+                }
+                if went.is_some() {
+                    // (Cancelled and waited for if it is still under way.)
+                    outgoing = None;
+                }
+            }
+            if outgoing.is_none()
+                && went.is_none()
+                && (wanted != sent || wanted_triggers != sent_triggers || need_lightbar || need_mode || need_path)
                 && reports.output > 0
                 && !wrote.is_null()
                 && Instant::now() >= not_before
@@ -1738,14 +1834,21 @@ mod host {
                 if wired_dualsense {
                     with_audio_path(&mut report, kind, bluetooth, wanted_path);
                 }
-                if write(handle, wrote, &report) {
-                    (sent, sent_triggers, sent_lightbar) = (wanted, wanted_triggers, lightbar);
-                    sent_haptics_mode = haptics_mode;
+                let what = Sent { motors: wanted, triggers: wanted_triggers, lightbar, haptics_mode, path: wanted_path, need_path };
+                match Outgoing::start(handle, wrote, report, what) {
+                    Ok(out) => outgoing = Some(out),
+                    Err(ok) => went = Some((ok, what)),
+                }
+            }
+            if let Some((ok, what)) = went {
+                if ok {
+                    (sent, sent_triggers, sent_lightbar) = (what.motors, what.triggers, what.lightbar);
+                    sent_haptics_mode = what.haptics_mode;
                     pause = AGAIN;
-                    if wired_dualsense && need_path {
-                        sent_path = wanted_path;
+                    if wired_dualsense && what.need_path {
+                        sent_path = what.path;
                         // Route 6 goes to the pad only once its speaker path is in.
-                        let now_written = wanted_path == AudioPath::Speaker;
+                        let now_written = what.path == AudioPath::Speaker;
                         if now_written != speaker_written {
                             speaker_written = now_written;
                             crate::speaker::path_written(now_written);

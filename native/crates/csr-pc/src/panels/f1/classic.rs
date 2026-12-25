@@ -86,27 +86,49 @@ pub(in crate::panels::f1) fn modal(s: &State) -> bool {
 
 /// The larp menu's Picture page's options in its order (larp-game `settings.rs` `SETTINGS`, those of `Page::Picture`).
 const LARP_PICTURE: &[&str] = &[
-    "language", "resolution", "frame_rate", "upscaler", "upscaler_mode", "ray_reconstruction", "rr_preset", "rr_hit_distance",
+    "language", "resolution", "frame_rate", "upscaler", "upscaler_mode", "ray_reconstruction", "rr_preset", "rr_raw",
     "neural_rendering", "neural_rendering_scale", "neural_rendering_intensity", "neural_rendering_structure", "neural_rendering_tone",
-    "neural_rendering_skin", "neural_rendering_auto_mask", "title_denoisers", "fsr_ray_regen", "gi_disocclusion_fix", "upscaler_sharpening",
-    "hud_placement", "hud_scale", "exposure", "hdr", "hdr_paper_white", "hdr_peak_nits", "frame_generation", "frame_generator", "frame_warp",
+    "neural_rendering_skin", "neural_rendering_auto_mask", "fsr_ray_regen", "gi_disocclusion_fix", "upscaler_sharpening",
+    "hud_placement", "hud_scale", "exposure", "hdr", "hdr_paper_white", "hdr_peak_nits", "hdr_black_level", "hdr_brightness", "frame_generation", "frame_generator", "frame_warp",
     "frame_warp_reach", "frame_warp_stick_rate", "frame_warp_mouse_calibration", "frame_warp_timing", "xell_tick", "fsr_fg_swapchain", "reflex",
     "antilag2", "texture_detail", "texture_bias", "nvapi_cvv", "first_person", "fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot",
-    "fov_first_vehicle", "left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve", "draw_scale",
+    "fov_first_vehicle", "left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve", "stick_dead_zone", "draw_scale",
     "crowd_density", "traffic_density", "vignette", "film_grain", "lens_flares", "perf_alerts", "alert_frames", "alert_vram", "alert_shaders",
     "alert_hitches", "alert_cpu", "alert_integrity", "alert_runtime", "optiscaler", "letterbox", "background_fps", "ds_speaker",
     "ds_speaker_gain", "ds_police_radio", "achievements", "achievement_toasts", "weather_fix", "scaling_mode", "taa", "motion_blur",
     "motion_blur_limit", "motion_blur_scale", "gamma", "sync_interval", "texture_upgrades_a_frame",
 ];
 
+/// The options csr keeps under another key than the larp menu's (larp's key, csr's), so that they stand in larp's place.
+const LARP_NAMES: &[(&str, &str)] = &[
+    ("draw_scale", "draw_distance"),
+    ("texture_bias", "mip_bias"),
+    ("lens_flares", "lens_flare"),
+    ("letterbox", "cutscene_bars"),
+    ("hdr_peak_nits", "hdr_max_nits"),
+];
+
+/// The DLSS 5 card's rows (`dlss5.ini`, [`super::super::neural`]) by the larp menu's keys for the same settings; the card's rows larp
+/// had none for (preset, style, interface) stand after its last one.
+const LARP_NEURAL: &[(&str, &str)] = &[
+    ("enabled", "neural_rendering"),
+    ("intensity", "neural_rendering_intensity"),
+    ("structure", "neural_rendering_structure"),
+    ("tone", "neural_rendering_tone"),
+    ("skin", "neural_rendering_skin"),
+    ("mask", "neural_rendering_auto_mask"),
+];
+
 /// The larp menu's place of an option among its Picture page's ([`LARP_PICTURE`]), by its key or the key of the setting a start
-/// option is.
+/// option is ([`LARP_NAMES`] where csr's key is another), or of a row of the DLSS 5 card ([`LARP_NEURAL`]).
 fn larp_rank(s: &State, item: Item) -> Option<usize> {
     let key = match item {
         Item::Opt(o) => s.opts[o].def.key,
         Item::Start(i) => super::super::extra::STARTS[i].key,
+        Item::Neural(k) => LARP_NEURAL.iter().find(|(of, _)| *of == k).map_or("neural_rendering_auto_mask", |(_, larp)| larp),
         _ => return None,
     };
+    let key = LARP_NAMES.iter().find(|(_, ours)| *ours == key).map_or(key, |(larp, _)| larp);
     LARP_PICTURE.iter().position(|&k| k == key)
 }
 
@@ -271,6 +293,8 @@ pub(in crate::panels::f1) struct Facts<'a> {
     pub(in crate::panels::f1) generator: Option<&'a str>,
     /// `optiscaler\dxgi.dll` is beside the program.
     pub(in crate::panels::f1) optiscaler: Option<bool>,
+    /// AMD's denoiser was found, AMD-signed, and AMD's runtime made one on this card at the start (`render::rayregen`).
+    pub(in crate::panels::f1) ray_regen: Option<bool>,
 }
 
 /// Whether option `key` at its value `text` (`value` its number) can work on this PC: `Err` with the message key of why not. The
@@ -285,15 +309,17 @@ pub(in crate::panels::f1) fn rule(key: &str, text: &str, value: f64, f: &Facts) 
         "upscaler" if text == "dlss" => nvidia(),
         "ray_reconstruction" if on => nvidia().and(if f.upscaler == "dlss" { Ok(()) } else { Err("avail.needs_dlss_upscaler") }),
         "rr_preset" => nvidia(),
+        "rr_raw" if on => nvidia(),
         "reflex" | "nvapi_cvv" if on => nvidia(),
         "antilag2" | "fsr_fg_swapchain" if on => amd(),
-        "frame_generation" if on => upscaler().and(if f.generator == Some("fsr") && value > 1.0 { Err("avail.fsr_2x") } else { Ok(()) }),
+        "frame_generation" if on => upscaler().and(if matches!(f.generator, Some("fsr" | "ditto")) && value > 1.0 { Err("avail.fsr_2x") } else { Ok(()) }),
         "frame_generator" if text == "dlss" => nvidia(),
         "neural_rendering" if on => nvidia().and(upscaler()),
         key if key.starts_with("neural_rendering_") => nvidia(),
         "fsr_ray_regen" if on => match f.card {
             Card::Nvidia | Card::Intel | Card::Amd { rdna4: false } => Err("avail.rdna4_only"),
             _ if f.upscaler != "fsr" => Err("avail.needs_fsr_upscaler"),
+            _ if f.ray_regen == Some(false) => Err("avail.ray_regen_missing"),
             _ => Ok(()),
         },
         "optiscaler" if on && f.optiscaler == Some(false) => Err("avail.optiscaler_missing"),
@@ -305,8 +331,31 @@ pub(in crate::panels::f1) fn rule(key: &str, text: &str, value: f64, f: &Facts) 
 /// DLSS 5).
 fn nvidia_row(item: Item) -> bool {
     match item {
-        Item::Start(i) => matches!(super::super::extra::STARTS[i].key, "dlss_preset" | "ray_reconstruction" | "rr_preset"),
+        Item::Start(i) => matches!(
+            super::super::extra::STARTS[i].key,
+            "dlss_preset"
+                | "ray_reconstruction"
+                | "rr_preset"
+                | "rr_raw"
+                | "rr_water"
+                | "rr_specular_motion"
+                | "rr_sanitize_color"
+                | "dlss_mask_combine"
+                | "dlss_jitter_floor"
+                | "dlss_keep_sr"
+        ),
         Item::Neural(_) => true,
+        _ => false,
+    }
+}
+
+/// The start options that only AMD's cards run, whatever their value: the clocks' heartbeat behind menus, AMD's denoiser's knobs.
+fn amd_row(item: Item) -> bool {
+    match item {
+        Item::Start(i) => {
+            let key = super::super::extra::STARTS[i].key;
+            key == "gpu_awake_light" || key.starts_with("ray_regen_")
+        }
         _ => false,
     }
 }
@@ -338,7 +387,7 @@ fn with_facts<T>(s: &State, then: impl FnOnce(&Facts) -> T) -> T {
         }))
     };
     let generator = generator.as_deref().filter(|g| !g.is_empty());
-    then(&Facts { card, upscaler, generator, optiscaler })
+    then(&Facts { card, upscaler, generator, optiscaler, ray_regen: crate::render::rayregen::known() })
 }
 
 /// Whether value `to` of a row (an index as [`values`] counts, the default first) can work on this PC.
@@ -348,6 +397,9 @@ fn avail(s: &State, item: &Item, to: usize) -> Result<(), &'static str> {
     }
     if nvidia_row(*item) && card().not_nvidia() {
         return Err("avail.nvidia_only");
+    }
+    if amd_row(*item) && card().not_amd() {
+        return Err("avail.amd_only");
     }
     let Item::Opt(o) = *item else { return Ok(()) };
     let def = s.opts[o].def;
@@ -717,7 +769,7 @@ mod tests {
     fn facts(card: Card, upscaler: &str, generator: Option<&str>) -> Facts<'static> {
         let upscaler: &'static str = Box::leak(upscaler.to_owned().into_boxed_str());
         let generator = generator.map(|g| &*Box::leak(g.to_owned().into_boxed_str()));
-        Facts { card, upscaler, generator, optiscaler: Some(false) }
+        Facts { card, upscaler, generator, optiscaler: Some(false), ray_regen: None }
     }
 
     #[test]
@@ -743,6 +795,11 @@ mod tests {
         assert_eq!(rule("fsr_ray_regen", "on", 1.0, &facts(rx6000, "fsr", None)), Err("avail.rdna4_only"));
         assert_eq!(rule("fsr_ray_regen", "on", 1.0, &facts(rx9000, "off", None)), Err("avail.needs_fsr_upscaler"));
         assert_eq!(rule("fsr_ray_regen", "on", 1.0, &facts(Card::Nvidia, "dlss", None)), Err("avail.rdna4_only"));
+        // (No signed denoiser, or AMD's runtime refused one: greyed; not known yet: not.)
+        let without = Facts { ray_regen: Some(false), ..facts(rx9000, "fsr", None) };
+        assert_eq!(rule("fsr_ray_regen", "on", 1.0, &without), Err("avail.ray_regen_missing"));
+        assert_eq!(rule("fsr_ray_regen", "on", 1.0, &Facts { ray_regen: Some(true), ..without }), Ok(()));
+        assert_eq!(rule("fsr_ray_regen", "off", 0.0, &without), Ok(()));
         // Ray reconstruction needs DLSS upscaling too.
         assert_eq!(rule("ray_reconstruction", "on", 1.0, &facts(Card::Nvidia, "fsr", None)), Err("avail.needs_dlss_upscaler"));
         // Frame generation needs an upscaler; FSR's makes 2x only.
@@ -790,6 +847,14 @@ mod tests {
         // larp's order: language, resolution, frame rate, upscaler..., frame generation before Reflex, motion blur near the end.
         let (language, upscaler, generation, reflex) = (at(&picture, "language"), at(&picture, "upscaler"), at(&picture, "frame_generation"), at(&picture, "reflex"));
         assert!(language < upscaler && upscaler < generation && generation < reflex, "{language:?} {upscaler:?} {generation:?} {reflex:?}");
+        // Rows csr keeps under another key stand in larp's place: the draw distance (larp's draw_scale) after the upscaler and
+        // before the crowds; the DLSS 5 card's rows after the upscaler, in larp's order.
+        let (draw, crowds) = (at(&picture, "draw_distance"), at(&picture, "crowd_density"));
+        assert!(draw.is_some() && upscaler < draw && draw < crowds, "{draw:?} {crowds:?}");
+        let neural = |k: &'static str| picture.iter().position(|&i| i == Item::Neural(k));
+        if let (Some(on), Some(intensity), Some(skin)) = (neural("enabled"), neural("intensity"), neural("skin")) {
+            assert!(upscaler < Some(on) && on < intensity && intensity < skin && Some(skin) < generation, "{on} {intensity} {skin}");
+        }
         // The page ends with larp's own rows, the style first.
         let style = picture.iter().position(|&i| i == Item::Style).expect("the menu style row");
         assert!(picture[style..].contains(&Item::Export) && picture[style..].contains(&Item::Fair));
@@ -911,6 +976,8 @@ mod tests {
             "avail.nvidia_only",
             "avail.amd_only",
             "avail.rdna4_only",
+            "avail.needs_fsr_upscaler",
+            "avail.ray_regen_missing",
             "avail.greyed",
             "avail.ignored",
         ];

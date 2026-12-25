@@ -95,12 +95,13 @@ pub(crate) fn connected() -> bool {
     CONNECTED.iter().any(|there| there.load(Relaxed))
 }
 
-/// What the pads read now; `last` is what this answered before. For the game's thread: it never waits here.
-pub(crate) fn read(last: &mut [Option<PadState>; PADS]) {
+/// What the pads read now; `last` is what this answered before. For the game's thread: it never waits here. Whether they were read (csr:
+/// `false` while another thread is inside, `last` left as it was).
+pub(crate) fn read(last: &mut [Option<PadState>; PADS]) -> bool {
     let _library = match LIBRARY.try_lock() {
         Ok(library) => library,
         Err(TryLockError::Poisoned(library)) => library.into_inner(),
-        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::WouldBlock) => return false,
     };
     for (place, (pad, there)) in last.iter_mut().zip(&CONNECTED).enumerate() {
         *pad = if there.load(Relaxed) { ask(place) } else { None };
@@ -108,6 +109,7 @@ pub(crate) fn read(last: &mut [Option<PadState>; PADS]) {
             there.store(false, Relaxed);
         }
     }
+    true
 }
 
 /// Whether something is pressed on a pad this moment. (Nobody is waited for: while another thread asks, no.)

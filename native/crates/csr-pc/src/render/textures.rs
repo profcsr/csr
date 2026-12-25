@@ -222,6 +222,12 @@ impl Tex {
         }
         if f == 0 {
             f = self.format;
+            // A view in the texture's own format, of an sRGB one shaders write (made in its plain twin), is in the sRGB format, as the
+            // console's: what reads it decodes sRGB, what draws into it encodes it. (Views for shaders' writes are plain below.) After Nerr
+            // 7.1's `view_format` (GPL-3.0-or-later).
+            if let Some(&(srgb, _)) = SRGB.iter().find(|&&(s, plain)| plain == self.format && s == pc_format(self.title.format)) {
+                f = srgb;
+            }
         }
         if unordered && let Some(&(_, plain)) = SRGB.iter().find(|&&(s, _)| s == f) {
             f = plain;
@@ -1164,6 +1170,11 @@ mod tests {
             let said = gpu.complaints();
             assert!(said.is_empty(), "{}", said.join(" | "));
             gpu.device.GetDeviceRemovedReason().expect("every view was one the card takes");
+            // The sRGB target shaders write: made plain, its own views read and draw sRGB, those of shaders' writes are plain.
+            let t = all.of(0x1001, &cases[1].0).unwrap();
+            assert_eq!((t.format, t.view_format(0, false, 0), t.view_format(0, true, 0), t.view_format(28, false, 0)), (28, Some(29), Some(28), Some(28)));
+            let plain = all.of(0x1000, &cases[0].0).unwrap();
+            assert_eq!(plain.view_format(0, false, 0), Some(10), "not sRGB: as before");
         }
         // An address used again with another shape is another texture; a released one goes.
         let first = all.of(0x1000, &cases_first()).unwrap();

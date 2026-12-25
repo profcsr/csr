@@ -239,6 +239,9 @@ fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
 
 fn load() -> Result<Api, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    if let Some(why) = crate::system::optiscaler::keeps_xess_off() {
+        return Err(why.into());
+    }
     let dir = resolve_xess_dir()?;
     let dir = dir.to_string_lossy();
     let open = |name: &str| -> Result<_, String> {

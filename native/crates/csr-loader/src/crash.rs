@@ -36,6 +36,11 @@ pub(crate) const MAX_FRAMES: usize = 40;
 /// The file crash reports are appended to, besides being printed.
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+/// csr: the folder `crashes.log` is written in ([`log_crashes_to`]), for the other reports that go beside it.
+pub fn crashes_folder() -> Option<&'static std::path::Path> {
+    LOG.get().and_then(|file| file.parent())
+}
+
 /// Also appends every unhandled-exception report and panic to `file`, so a
 /// crash can be read after the console is gone.
 pub fn log_crashes_to(file: std::path::PathBuf) {
@@ -446,6 +451,10 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
             return r;
         }
     }
+    // SAFETY: as above.
+    if fault.ExceptionCode == EXCEPTION_BREAKPOINT && crate::frame_batch_take::recover(fault, unsafe { &mut *(*info).ContextRecord }) { // csr: frame_batch_take
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     if fault.ExceptionCode == EXCEPTION_BREAKPOINT
         // SAFETY: as above.
         && steps_over(fault.ExceptionAddress as usize, unsafe { &mut *(*info).ContextRecord })
@@ -715,6 +724,10 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
+    if let Some(end) = crate::hooks::known_end(at, module_base_of(at)).or_else(|| crate::hooks::known_in_module(&locate(at))) { // csr: known ends
+        line(format!("  known: {}", end.cause));
+        line(format!("  what helps: {}", end.what_helps));
+    }
     for (i, pc) in unwind(*context).into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
     }
@@ -909,6 +922,16 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
 /// `module+rva`, or the bare address.
 pub fn locate(address: usize) -> String {
     module_of(address).unwrap_or_else(|| format!("{address:#x}"))
+}
+
+/// csr: where the module that holds `address` is mapped.
+fn module_base_of(address: usize) -> Option<usize> {
+    let mut module: HMODULE = std::ptr::null_mut();
+    // SAFETY: looks up the module containing `address`; no reference taken.
+    let found = unsafe {
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address as *const u16, &mut module)
+    };
+    (found != 0).then_some(module as usize)
 }
 
 fn module_of(address: usize) -> Option<String> {

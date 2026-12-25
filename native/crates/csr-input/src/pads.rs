@@ -112,17 +112,18 @@ pub(crate) fn left_out() -> bool {
     *OUT
 }
 
-/// What the pads read now, by their places; `xbox` is what the Xbox pads read before. For the game's thread: nothing here waits for a pad.
-pub(crate) fn read(xbox: &mut [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
+/// What the pads read now, by their places; `xbox` is what the Xbox pads read before. For the game's thread: nothing here waits for a pad. And whether the Xbox pads were
+/// read now (csr: `pad_taps`; `false` while another thread of ours was inside XInput).
+pub(crate) fn read_fresh(xbox: &mut [Option<PadState>; PADS]) -> ([Option<PadState>; PADS], bool) {
     if sdl::active() {
-        return sdl::pads();
+        return (sdl::pads(), true);
     }
-    xinput::read(xbox);
+    let fresh = xinput::read(xbox);
     let mut places = *xbox;
     if OURSELVES.load(Relaxed) {
         fill(&mut places, others());
     }
-    places
+    (places, fresh)
 }
 
 /// Turns the motors of the pad in a place. This can take a while.

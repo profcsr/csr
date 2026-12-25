@@ -6,6 +6,12 @@
 //! is no renderer. With Resizable BAR off a card shows up to 256 MiB, which is not enough. From an earlier fork's `nvapi.rs` (GPL-3.0-or-later; see NOTICE.md).
 //!
 //! `HUSTLER_PC_RENDER_GPU_UPLOAD=0` does as if Windows had none, to try this on a card that has both.
+//!
+//! Where neither is there (Resizable BAR or Smart Access Memory off, or a Windows before 11 24H2 on a card that is not NVIDIA's), the same heaps are
+//! of ordinary memory the card reads over PCIe ([`SHARED`]: a custom heap, written combined, in L0): the same bytes in the same places, written by
+//! the processor before the same fences, so every picture is as it is with the card's own memory; it is slower. `LARP_NO_REBAR=1` takes that
+//! way on a card that has either, to try it. The way of Nerr 7.0 (`render/space.rs` `UploadMode::SharedFallback`, GPL-3.0-or-later), with the
+//! mapped buffers of the renderer, which the card writes too, in such heaps (not in upload heaps, which no shader writes).
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -38,6 +44,36 @@ type CreateHeap = unsafe extern "C" fn(*mut c_void, *const D3D12_HEAP_DESC, *con
 static ASKED: AtomicBool = AtomicBool::new(false);
 /// How heaps are made, once a card gets them this way.
 static MAKES: OnceLock<CreateHeap> = OnceLock::new();
+/// The driver's way was taken for the card ([`there`]).
+static BY_DRIVER: AtomicBool = AtomicBool::new(false);
+
+/// Ordinary memory the card reads over PCIe, which the processor writes combined.
+pub(super) const SHARED: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES {
+    Type: D3D12_HEAP_TYPE_CUSTOM,
+    CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
+    MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+    CreationNodeMask: 0,
+    VisibleNodeMask: 0,
+};
+
+/// `LARP_NO_REBAR=1`, or F1's `rebar` row off (`HUSTLER_GPU_UPLOAD=0`): the heaps are [`SHARED`] ones on any card, to try what a card without
+/// Resizable BAR does. Read once.
+fn forced() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let row_off = std::env::var("HUSTLER_GPU_UPLOAD").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"));
+        let on = csr_core::switch::on("LARP_NO_REBAR") || row_off;
+        if on {
+            tracing::warn!("PC renderer: LARP_NO_REBAR: memory the processor writes for the card is ordinary memory, as without Resizable BAR (slower)");
+        }
+        on
+    })
+}
+
+/// Whether the heaps for buffers the processor writes are [`SHARED`] ones for this card: neither Windows' nor the driver's are there.
+pub(super) fn shared(device: &ID3D12Device) -> bool {
+    !by_windows(device) && !BY_DRIVER.load(Relaxed)
+}
 
 /// What the setting says. Before the card is chosen.
 pub(crate) fn ask(on: bool) {
@@ -47,7 +83,7 @@ pub(crate) fn ask(on: bool) {
 /// What Windows says of such heaps on this card.
 pub(super) fn by_windows(device: &ID3D12Device) -> bool {
     static TAKEN: OnceLock<bool> = OnceLock::new();
-    if *TAKEN.get_or_init(|| std::env::var("HUSTLER_PC_RENDER_GPU_UPLOAD").is_ok_and(|v| matches!(v.trim(), "0" | "off"))) {
+    if *TAKEN.get_or_init(|| std::env::var("HUSTLER_PC_RENDER_GPU_UPLOAD").is_ok_and(|v| matches!(v.trim(), "0" | "off"))) || forced() {
         return false;
     }
     let mut said = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
@@ -56,7 +92,8 @@ pub(super) fn by_windows(device: &ID3D12Device) -> bool {
     known.is_ok() && said.GPUUploadHeapSupported.as_bool()
 }
 
-/// Whether the processor can write this card's memory in place: by Windows, or by its driver if it is NVIDIA's.
+/// Whether the processor can write this card's memory in place: by Windows, or by its driver if it is NVIDIA's. Where it cannot, the renderer
+/// runs with [`SHARED`] heaps all the same ([`shared`]); this says which.
 pub(super) fn there(device: &ID3D12Device, vendor: u32) -> bool {
     if by_windows(device) {
         if ASKED.load(Relaxed) {
@@ -64,12 +101,13 @@ pub(super) fn there(device: &ID3D12Device, vendor: u32) -> bool {
         }
         return true;
     }
-    if vendor != NVIDIA || !ASKED.load(Relaxed) {
+    if vendor != NVIDIA || !ASKED.load(Relaxed) || forced() {
         return false;
     }
     match seen(device) {
         Ok(all) if enough(all) => {
             tracing::info!("nvapi_cvv: on: memory of the card the processor writes in place comes from NVIDIA's driver, which shows {} MiB of it", all >> 20);
+            BY_DRIVER.store(true, Relaxed);
             true
         }
         Ok(all) => {
@@ -83,9 +121,16 @@ pub(super) fn there(device: &ID3D12Device, vendor: u32) -> bool {
     }
 }
 
-/// Whether heaps can be had, by whichever way the card was chosen with.
-pub(super) fn has(device: &ID3D12Device) -> bool {
-    MAKES.get().is_some() || by_windows(device)
+/// The heaps' memory, said once for the card the renderer runs on: a line for the log where it is ordinary memory.
+pub(super) fn say(device: &ID3D12Device, vendor: u32) {
+    if shared(device) {
+        tracing::warn!(
+            "PC renderer: Resizable BAR is off (or Windows has no such memory for this card{}): what the processor writes for the card lies in ordinary \
+             memory the card reads over PCIe. The game runs as it does with it, slower{}",
+            if forced() { "; LARP_NO_REBAR" } else { "" },
+            advice(vendor)
+        );
+    }
 }
 
 /// For tests: with `HUSTLER_PC_RENDER_GPU_UPLOAD=0` all of them try the driver's.
@@ -153,14 +198,16 @@ pub(super) fn heap(device: &ID3D12Device, desc: &D3D12_HEAP_DESC) -> Result<ID3D
         unsafe { device.CreateHeap(desc, &mut heap) }.map_err(crate::d3d::err("a heap"))?;
         return heap.ok_or_else(|| "no heap".into());
     }
-    let makes = MAKES.get().ok_or("the processor cannot write this card's memory in place (resizable BAR is off)")?;
-    let properties = D3D12_HEAP_PROPERTIES {
-        Type: D3D12_HEAP_TYPE_CUSTOM,
-        CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
-        MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
-        ..Default::default()
+    let desc = D3D12_HEAP_DESC { Properties: SHARED, ..*desc };
+    let makes = match MAKES.get() {
+        Some(makes) if BY_DRIVER.load(Relaxed) => makes,
+        _ => {
+            let mut heap = None;
+            // SAFETY: a plain creation, of ordinary memory.
+            unsafe { device.CreateHeap(&desc, &mut heap) }.map_err(crate::d3d::err("a heap of ordinary memory for the card"))?;
+            return heap.ok_or_else(|| "no heap".into());
+        }
     };
-    let desc = D3D12_HEAP_DESC { Properties: properties, ..*desc };
     let params = Params { version: VERSION, flags: SEEN };
     let mut made = std::ptr::null_mut();
     // SAFETY: a live device and descriptions that live for the call; what comes back is a heap that is ours.
@@ -223,8 +270,53 @@ mod tests {
             println!("Windows has it too; HUSTLER_PC_RENDER_GPU_UPLOAD=0 tries the driver's");
             return;
         }
+        if !enough(all) {
+            return println!("too little for the driver's way");
+        }
+        BY_DRIVER.store(true, Relaxed);
         let heap = heap(&gpu.device, &desc).expect("a heap");
         // SAFETY: a plain question.
         assert_eq!(unsafe { heap.GetDesc() }.SizeInBytes, desc.SizeInBytes);
+    }
+
+    /// Without Resizable BAR: a heap of ordinary memory, its buffer written by the processor and by a copy of the card's, and read back by both.
+    #[test]
+    fn ordinary_memory_is_written_by_the_processor_and_by_the_card() {
+        let Some(gpu) = Gpu::get() else { return };
+        let bytes = 64 << 10;
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: bytes,
+            Properties: SHARED,
+            Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT.into(),
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let buffer = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        // SAFETY: plain creations and a copy of our own, waited for.
+        unsafe {
+            let mut heap = None;
+            gpu.device.CreateHeap(&desc, &mut heap).expect("a heap of ordinary memory");
+            let heap: ID3D12Heap = heap.expect("a heap");
+            let mut whole: Option<ID3D12Resource> = None;
+            gpu.device.CreatePlacedResource(&heap, 0, &buffer, D3D12_RESOURCE_STATE_COMMON, None, &mut whole).expect("its buffer, for shaders to write too");
+            let whole = whole.expect("a buffer");
+            let mut cpu = std::ptr::null_mut();
+            whole.Map(0, None, Some(&mut cpu)).expect("mapped");
+            let words = std::slice::from_raw_parts_mut(cpu.cast::<u32>(), (bytes / 4) as usize);
+            words.iter_mut().enumerate().for_each(|(i, w)| *w = i as u32 ^ 0x5a5a_0000);
+            // The card copies the first half over the second.
+            gpu.run(|list| list.CopyBufferRegion(&whole, bytes / 2, &whole, 0, bytes / 2));
+            let half = words.len() / 2;
+            assert!((0..half).all(|i| words[half + i] == i as u32 ^ 0x5a5a_0000), "the card's copy is read by the processor");
+        }
     }
 }

@@ -6,8 +6,8 @@
 //! engine looks at that byte twice at a frame's end, and a reset it only finds the second time runs beside the making of the next frame, which then
 //! holds what the reset let go of. The upscaler itself is told anew by every reset, so a change of it is only a context of another kind
 //! ([`super::dlss`]). All from an earlier fork's `dlss.rs` (GPL-3.0-or-later; see NOTICE.md).
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use csr_game::hooks::Hooks;
@@ -50,6 +50,50 @@ impl Who {
 
 /// Those of ours, the best first.
 const OURS: [Who; 2] = [Who::Dlss, Who::Fsr];
+
+/// Why each of ours that can be asked for is not to be had, as its loading said: DLSS, FSR, XeSS, DittoSR.
+static MISSING: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
+
+fn missing_of(who: Who) -> Option<&'static OnceLock<String>> {
+    match who {
+        Who::Own => None,
+        Who::Dlss => Some(&MISSING[0]),
+        Who::Fsr => Some(&MISSING[1]),
+        Who::Xess => Some(&MISSING[2]),
+        Who::Ditto => Some(&MISSING[3]),
+    }
+}
+
+/// `who` is not to be had, for this reason (the first one said is kept).
+pub(super) fn missing(who: Who, why: &str) {
+    if let Some(slot) = missing_of(who) {
+        let _ = slot.set(why.to_owned());
+    }
+}
+
+/// An upscaler asked for that cannot run in this run, and why, as the performance alerts say it (larp's `dlss::problem`); none when
+/// the engine's own is asked for or what is asked for is there. Auto with none of ours there names FSR's reason, the last it tries.
+pub(crate) fn problem() -> Option<String> {
+    let which = ASKED.load(Relaxed);
+    problem_of(which, Who::there, |who| missing_of(who).and_then(OnceLock::get).map(String::as_str))
+}
+
+fn problem_of<'a>(which: u32, there: impl Fn(Who) -> bool, why: impl Fn(Who) -> Option<&'a str>) -> Option<String> {
+    let one = match which {
+        BEST => Who::Fsr,
+        1 => Who::Dlss,
+        2 => Who::Fsr,
+        3 => Who::Xess,
+        5 => Who::Ditto,
+        _ => return None,
+    };
+    if meant(which, &there) != Who::Own {
+        return None;
+    }
+    let name = if which == BEST { "DLSS / FSR" } else { one.name() };
+    let why = why(one).unwrap_or_else(|| csr_core::i18n::text("status.not_readied"));
+    Some(csr_core::i18n::format("status.upscaler_missing", &[&name, &why]))
+}
 
 /// Whether there is one of ours at all.
 pub(super) fn any() -> bool {
@@ -100,6 +144,16 @@ fn meant(which: u32, there: impl Fn(Who) -> bool) -> Who {
 fn asked() -> Choice {
     let who = meant(ASKED.load(Relaxed), Who::there);
     Choice { who, part: if who == Who::Own { crate::scale::wished() } else { ASKED_PART.load(Relaxed) } }
+}
+
+/// Whether one of ours (DLSS, FSR, XeSS, DittoSR) is to make the picture large, which takes the engine's jitter.
+pub(crate) fn ours_wished() -> bool {
+    asked().who != Who::Own
+}
+
+/// Whether AMD's FSR is to make the picture large, as the player wishes ([`super::rayregen`]).
+pub(super) fn fsr_wished() -> bool {
+    asked().who == Who::Fsr
 }
 
 /// How much of the output's width is drawn if it goes as the player wishes; none: the engine's own upscaler has the say.
@@ -158,19 +212,24 @@ fn settled(since: &mut Option<(Choice, Instant)>, wish: Choice, now: Instant) ->
 
 /// The byte that asks for a reset, as an address.
 static REQUEST: AtomicUsize = AtomicUsize::new(0);
+/// A reset was asked for here for the engine's filters of mirrored light ([`super::rr::filters_at_reset`]).
+static FOR_FILTERS: AtomicBool = AtomicBool::new(false);
 
 /// The engine's thread for drawing begins a frame. (Called by [`super::reflex`], which takes the place of the function for that.)
 pub(crate) fn frame_begins() {
     static SINCE: Mutex<Option<(Choice, Instant)>> = Mutex::new(None);
     let request = REQUEST.load(Relaxed);
     let Some(taken) = *held(&TAKEN) else { return };
+    super::rr::filters_seen();
     let (wish, mut since) = (asked(), held(&SINCE));
-    if wish == taken || request == 0 {
+    let filters = super::rr::filters_differ(wish.who == Who::Dlss);
+    if (wish == taken && !filters) || request == 0 {
         *since = None;
         return;
     }
     // (Before the world is there the engine has not made all that a reset calls.)
     if settled(&mut since, wish, Instant::now()) && super::frames::world_drawn() && super::pictures_given_up() < GIVEN_UP {
+        FOR_FILTERS.store(filters, Relaxed);
         // SAFETY: a byte of the engine's, which its own code sets to 1 for this.
         unsafe { (request as *mut u8).write_volatile(1) };
     }
@@ -230,6 +289,8 @@ extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width:
 /// The engine's reset is about to set its sizes: what is wished counts from here on.
 extern "system" fn resetting() {
     let wish = asked();
+    // (Ahead of the settings the reset applies, which the filters' places are among.)
+    super::rr::filters_at_reset(wish.who == Who::Dlss, FOR_FILTERS.swap(false, Relaxed));
     let was = held(&TAKEN).replace(wish);
     if was != Some(wish) {
         tracing::info!("upscaler: from now on {wish}");
@@ -264,15 +325,15 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { csr_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
-    if asked().who == Who::Dlss && super::rr::on() {
-        // SAFETY: by contract.
-        unsafe { super::rr::filters_off(base) };
-    }
     // (Without this a choice counts at the next start.)
     // SAFETY: by contract; the bytes are compared.
     match unsafe { csr_loader::detour(base + mode.reset_sizes.rva, mode.reset_sizes.entry, mode.reset_sizes.rip_relative, resetting as *const () as usize, &RESET) } {
         Ok(_) => REQUEST.store(base + mode.reset_request, Relaxed),
         Err(e) => tracing::warn!("upscaler: a change counts at the next start only: the engine's reset at +{:#x}: {e}", mode.reset_sizes.rva),
+    }
+    if (asked().who == Who::Dlss && super::rr::on()) || super::rayregen::filters_wanted_off() {
+        // SAFETY: by contract.
+        unsafe { super::rr::filters_off(base, REQUEST.load(Relaxed) != 0) };
     }
     Ok(())
 }
@@ -310,6 +371,26 @@ unsafe fn masks(base: usize, at: &[csr_game::hooks::Load]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upscaler_asked_for_and_not_there_is_a_problem_with_its_reason() {
+        let none = |_: Who| -> Option<&'static str> { None };
+        let only_own = |w: Who| w == Who::Own;
+        // Nothing asked, or the engine's own: no problem.
+        assert_eq!(problem_of(NOTHING, only_own, none), None);
+        assert_eq!(problem_of(0, only_own, none), None);
+        // Asked for and there: none either.
+        assert_eq!(problem_of(2, |_| true, none), None);
+        assert_eq!(problem_of(BEST, |w| w == Who::Fsr, none), None);
+        // Asked for and not there: its name and the reason its loading gave, else that it was not readied.
+        let why = |w: Who| (w == Who::Fsr).then_some("no library");
+        let fsr = problem_of(2, only_own, why).expect("FSR's problem");
+        assert!(fsr.contains("FSR") && fsr.contains("no library"), "{fsr}");
+        let dlss = problem_of(1, only_own, why).expect("DLSS's problem");
+        assert!(dlss.contains("DLSS") && dlss.contains(csr_core::i18n::text("status.not_readied")), "{dlss}");
+        let auto = problem_of(BEST, only_own, why).expect("auto's problem");
+        assert!(auto.contains("DLSS / FSR") && auto.contains("no library"), "{auto}");
+    }
 
     #[test]
     fn sizes_are_in_steps_of_eight_and_never_more_than_the_output() {

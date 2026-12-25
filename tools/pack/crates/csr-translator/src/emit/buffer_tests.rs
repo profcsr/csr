@@ -4432,3 +4432,127 @@ mod lds_bounds_tests {
         assert!(!super::super::parse_on(None));
     }
 }
+
+/// `LARP_SHADOW_ATLAS_LAYOUT` (`by_hash::SHADOW_ATLAS_LAYOUT`, `Lowering::shadow_atlas`): the atlas's
+/// store `class << 6 | value` of a quantized visibility and its read `byte & 63`, `(byte >> 6) & 3`
+/// are lowered as `value << 2 | class` and `(byte >> 2) & 63`, `byte & 3` only with the detail on,
+/// and only where they are anchored so. After larp-more-better v0.8.1's two tests
+/// (`shadow_atlas_ir_rewrites_store_and_read_layout_only_when_enabled`, `..._ignores_unanchored_shift_six`).
+mod shadow_atlas_tests {
+    use super::super::by_hash::{Lowering, enter_lowering};
+    use super::super::lower;
+    use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
+    use crate::{io, ir, resource, structure};
+
+    const S_MOV_S5_ZERO: u32 = 0xBE85_0380;
+    const S_LOAD_DWORDX4_S8_S4: [u32; 2] = [0xF408_0202, 125 << 25];
+    const S_WAITCNT_LGKMCNT_0: u32 = 0xBF8C_C07F;
+    const BUFFER_STORE_DWORD_V0_S8: [u32; 2] = [0xE070_0000, 0x8002_0000];
+    const S_ENDPGM: u32 = 0xBF81_0000;
+    /// `v_mov_b32 v8, 3`, `v_mov_b32 v7, 0.5`
+    const CLASS_AND_VISIBILITY: [u32; 2] = [0x7E10_0283, 0x7E0E_02F0];
+    /// `v_fma_f32 v7, 63.0, v7, 0.5`, `v_cvt_u32_f32 v7, v7`: the value, `round(63 v)`
+    const QUANTIZED: [u32; 4] = [0xD54B_0007, 0x03C2_0EFF, 0x427C_0000, 0x7E0E_0F07];
+    /// `v_add_nc_u32 v7, v0, 5`: a value of another kind
+    const OTHER_VALUE: [u32; 1] = [0x4A0E_0085];
+    /// `v_lshl_or_b32 v7, v8, 6, v7`: the byte
+    const PACK: [u32; 2] = [0xD76F_0007, 0x041D_0D08];
+    /// `v_and_b32 v6, 63, v7`, `v_bfe_u32 v5, v7, 6, 2`, `v_add_nc_u32 v0, v5, v6`
+    const UNPACK: [u32; 4] = [0x360C_0EBF, 0xD548_0005, 0x0209_0D07, 0x4A00_0D05];
+    /// `v_and_b32 v6, 63, v7`, `v_mov_b32 v0, v6`: a mask of 63 with no class read beside it
+    const MASK_ALONE: [u32; 2] = [0x360C_0EBF, 0x7E00_0306];
+
+    fn program(body: &[&[u32]]) -> NativeProgram {
+        let mut words = vec![S_MOV_S5_ZERO];
+        words.extend(S_LOAD_DWORDX4_S8_S4);
+        for part in body {
+            words.extend_from_slice(part);
+        }
+        words.push(S_WAITCNT_LGKMCNT_0);
+        words.extend(BUFFER_STORE_DWORD_V0_S8);
+        words.push(S_ENDPGM);
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 9,
+            layout: vec![
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
+                RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
+            ],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    /// The DXIL `native` lowers to with the detail `on`.
+    fn lowered(native: &NativeProgram, on: bool) -> Vec<u8> {
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("IR");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resources");
+        let io = io::raise(&p, native).expect("IO");
+        let _entered = enter_lowering(Lowering { shadow_atlas: on, ..Lowering::default() });
+        let l = lower::lower(&lower::Parts {
+            native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        });
+        let dxil = l.expect("lower").dxil;
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            let mut copy = dxil.clone();
+            v.validate(&mut copy).expect("DXIL validation");
+        }
+        dxil
+    }
+
+    #[test]
+    fn the_anchored_store_and_read_change_only_with_the_detail() {
+        let native = program(&[&CLASS_AND_VISIBILITY, &QUANTIZED, &PACK, &UNPACK]);
+        assert_ne!(lowered(&native, false), lowered(&native, true));
+        // the store alone, and the read alone (the byte made otherwise)
+        let store = program(&[&CLASS_AND_VISIBILITY, &QUANTIZED, &PACK, &[0x7E00_0307]]);
+        assert_ne!(lowered(&store, false), lowered(&store, true));
+        let read = program(&[&CLASS_AND_VISIBILITY, &OTHER_VALUE, &UNPACK]);
+        assert_ne!(lowered(&read, false), lowered(&read, true));
+    }
+
+    #[test]
+    fn a_shift_by_six_of_another_value_and_a_lone_mask_stay() {
+        let native = program(&[&CLASS_AND_VISIBILITY, &OTHER_VALUE, &PACK, &MASK_ALONE]);
+        assert_eq!(lowered(&native, false), lowered(&native, true));
+    }
+
+    /// The layouts the two lowerings make and read: the store's byte read back by the read gives
+    /// the value and the class again, in either layout, for every value and class the atlas holds.
+    #[test]
+    fn both_layouts_give_back_value_and_class() {
+        for value in 0..64u32 {
+            for class in 0..4u32 {
+                let title = class << 6 | value;
+                assert_eq!((title & 63, title >> 6 & 3), (value, class));
+                let ours = value << 2 | class & 3;
+                assert_eq!((ours >> 2 & 63, ours & 3), (value, class));
+                assert!(ours <= 255);
+            }
+        }
+        // what the tiled lighting reads as visibility, byte / 255: fully shadowed (class 3, value 0)
+        // is 192 in the title's layout, 3 in ours
+        let (class, value) = (3u32, 0u32);
+        assert_eq!((class << 6 | value, value << 2 | class), (192, 3));
+    }
+}

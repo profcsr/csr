@@ -24,6 +24,10 @@ cbuffer C : register(b0) {
     float beside;
     // How much lighter its dark parts get, on an ordinary screen (from an earlier fork's planes.rs, GPL-3.0-or-later; see NOTICE.md).
     float lift;
+    // How much of the yellow cast is taken out of the picture, 0 to 1 (vodka 0.9.0 #3069's `correct_scene`, GPL-3.0-or-later).
+    float yellow;
+    // How strong the picture's colours are, in light; 1: as they are (after Nerr 7.0's colour controls, GPL-3.0-or-later).
+    float strength;
 };
 SamplerState stretch : register(s0);
 
@@ -113,6 +117,23 @@ float4 texel(float4 pixel : SV_Position) : SV_Target {
         c = brought(c, white);
     if (times != 1.0)
         c.rgb = white > 0.0 ? pq(nits_of(c.rgb) * times) : pow(saturate(pow(max(c.rgb, 0.0), 2.2) * times), 1.0 / 2.2);
+    if (yellow > 0.0) {
+        // In light: only the excess red and green share over blue, blue raised by at most 30% of its own light so that saturated yellows stay
+        // yellow, and the light added taken out again (BT.2020 on an HDR screen, BT.709 on an ordinary one).
+        bool bright = white > 0.0;
+        float3 l = bright ? nits_of(c.rgb) : pow(max(c.rgb, 0.0), 2.2);
+        float rise = yellow * clamp(min(l.r, l.g) - l.b, 0.0, 0.30 * l.b);
+        l += rise * (float3(0.0, 0.0, 1.0) - (bright ? 0.0593 : 0.0722));
+        if (rise > 0.0)
+            c.rgb = bright ? pq(l) : pow(max(l, 0.0), 1.0 / 2.2);
+    }
+    if (strength != 1.0) {
+        bool bright = white > 0.0;
+        float3 l = bright ? nits_of(c.rgb) : pow(max(c.rgb, 0.0), 2.2);
+        float grey = dot(l, bright ? float3(0.2627, 0.6780, 0.0593) : float3(0.2126, 0.7152, 0.0722));
+        l = max(grey + (l - grey) * strength, 0.0);
+        c.rgb = bright ? pq(l) : pow(l, 1.0 / 2.2);
+    }
     if (lift > 0.0 && !(white > 0.0)) {
         float dark = saturate(1.0 - 2.0 * max(c.r, max(c.g, c.b)));
         c.rgb += lift * dark * dark;

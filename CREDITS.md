@@ -258,6 +258,23 @@ issue.
 
 The native version is built on Hustler by CoinTosser (named in NOTICE.md).
 
+Feature by feature, menu and settings (from our earlier larp, GPL-3.0-or-later, and those it credits):
+- Device presets (Series S, Xbox Series X, PS5 Pro, High-End PC, Low-End 6 GB): larp 155x (larp-hle settings/presets.rs, presets/*.ini), their contents larp-more-better's launcher presets (larp-frontier lineage).
+- Frame-rate cap in background: larp 155x (larp-gpu frame.rs), after larp-more-better's LARP_UNFOCUSED_FPS.
+- Weather fix row: larp 155x (larp-game settings.rs weather_fix), for the engine's weather fixes (sov87's larp-weather-fix).
+- The upscaler alert (alert_runtime): larp 155x (larp-gpu alerts.rs, dlss.rs problem).
+- Achievement notifications row: larp 155x (larp-hle modules/achievements.rs set_toasts).
+- FSR Ray Regeneration (fsr_ray_regen, AMD's denoiser before FSR on an RX 9000): larp picks110 (larp-gpu rayregen.rs, rayregen/pass.rs, rayregen/sign.rs), with the split and lessons of Rselless/ray-regen-bridge, OpenNR-OptiScaler and 7ROBE's OptiScaler (named in NOTICE.md).
+
+Feature by feature, picture, weather and frame generation (from our earlier larp, GPL-3.0-or-later, and those it credits):
+- Samplers in D3D12's bounds with point levels for anisotropic ones (`LARP_SAMPLER_POINT_MIP_ANISO`): larp 155x (larp-gpu sampler.rs), after upstream larp #6531; the one-sample point read is Legend's (7f2938b).
+- Time of day's picture rows (`tc_chromatic_aberration`, `tc_rt_reflection_roughness`, `tc_gi_probe_bounce`, `tc_crystal_water`, `tc_smooth_slod_fade`, `tc_rt_bvh_distance`): PegasusVI v3.2.0's live time-cycle dials (PegasusVI Contributors).
+- DittoSR frame generation (`frame_generator = ditto`): larp 155x (larp-gpu dlssfg.rs `Generator::Ditto`, fsrfg.rs on DittoSR's runtime), after larp-more-better's `LARP_FRAME_GENERATOR=ditto`.
+- RT denoiser preset and the High row's 32 steps (`LARP_RT_ULTRA`, `LARP_RT_EXPERIMENTAL`): larp 155x (larp-hle rtultra.rs), a port of larp-more-better v0.6.3's RT Ultra quality preset overrides (REA).
+- Rain of the weather calendar (`LARP_WEATHER_RAIN_SKY`, `LARP_WEATHER_RAIN_LINEAR`): larp 155x (larp-hle weather_rain.rs, rain_sky.rs, rain_linear.rs), after larp #5574.
+- OptiScaler row (`optiscaler`): larp 155x (larp-gpu optiscaler.rs; there the launcher moved the file).
+- Road headlight rings and specks (`LARP_ROAD_NORMAL_GRADIENTS`, translator): vodka 0.9.0 (643a8c3c9f by skuza), adapted from VODKA #1566 by rison1337.
+
 How NVIDIA's Frame Warp runtime is called was learned from chasmlol's open-source work (named in NOTICE.md).
 
 The graphics-heap twin, the 256-byte constant buffers and the conditional flag stores come from a contributor's performance fork (2026-12-02).
@@ -269,6 +286,89 @@ the read-ahead (Tequila), and larp's own crash dump, inflate cache and switch re
 
 From SHADDER v12.0 (by shadder6, GPL-3.0-or-later), with the original authors it credits: the script-call and entity-test crash guards
 (Clancy v1.11.0); the underwater glass's code checks (Coroq, via Fidelity; the patch itself is PengVIn 0.3.0's, via larp); the near-detail precision option (PengVIn, via Fidelity); the card memory reservation on small cards (Clancy v2.0.1).
+
+On the NVIDIA side (all GPL-3.0-or-later): the title's reflection filters handed to Ray Reconstruction and back by stubs, and its raw reflections
+(`LARP_RR_RAW`), are Beer RR's title half (Beer, larp-more-better v0.8.1, via vodka v0.9.2); Ultra reflections kept while they run are vodka v0.9.2's.
+Ray Reconstruction's water guide (`LARP_RR_WATER`, larp-more-better's idea) and mirrored motion (`LARP_RR_SPECULAR_MOTION`) are vodka v0.9.2's; the glass in its bias mask (`LARP_DLSS_MASK_COMBINE`) is vodka's #4265 by Finesse9x, after tequila.
+The cleaning of Ray Reconstruction's colour input (`LARP_RR_SANITIZE_COLOR`) is larp-more-better v0.8.1's.
+The DLSS jitter phase floor (16, and 32 for Ray Reconstruction) is funk-larp v2.2.0's, via larp.
+DLSS's model by card and mode (K up to Balanced, M and L below, K everywhere on RTX 20 and 30) is vodka 0.9.0's, with larp #6611 (Dr.Jumbled).
+Super Resolution kept ready beside Ray Reconstruction, with its hold backoff (`LARP_DLSS_KEEP_SR`), is vodka v0.9.2's.
+NVIDIA's PC Latency Stats and the overlay's ping (Alt+Z) are Clancy v2.0.1's (GPL-3.0), after NVIDIA's PCLStats header (MIT); the ping answered on the presenter window as SFL-Larp v1.1.1 by skodar does it.
+The warning where `nvngx_dlss.dll` and `nvngx_dlssg.dll` are of two versions is larp #3782 (chefulano).
+HDR's fallback where the window refuses HDR10 is vodka v0.9.1's (man4red), via tequila 0.6.0; the title's HDR black level and brightness fields, and the startup HDR refresh (`LARP_HDR_REFRESH`), are vodka's (#1287, somacoder).
+The guard that keeps TAA on under the upscalers (`LARP_ALLOW_TAA_OFF`) is vodka v0.9.0's, from larp-more-better v0.8.0.
+The D3D12 background processing mode switch (`LARP_D3D12_BG_MODE`) is vodka v0.9.2's.
+For every card: running without Resizable BAR / Smart Access Memory (`LARP_NO_REBAR` to try it) follows Nerr's larp-nerr 7.0.
+The trim of NVIDIA's mapped shader cache from the working set (`LARP_DRIVER_CACHE_TRIM`) is clancy's (ka1qux/clancy-larp), via larp.
+## Feature by feature: system, input and crash guards from larp
+
+From larp (our own earlier renderer, larp-amd picks155x, GPL-3.0-or-later), each with the project it came from there:
+
+- Frame batch guard (a take on an empty batch context pool waits for a context): larpcity forge, larpcity/larp#2989.
+- Motion node lock pair and node wait watch (freeze guards): tequila v0.6.0.
+- The job pool's log and opt-in scale: larp-more-better v0.8.1.
+- The element pool's empty take in place of its trap (+0xC32642): larp-more-better v0.8.1 (REA).
+- The opt-in title guards (load pool phase, empty entity slot): clancy-larp 1d7c05df3, via larp.
+- The opt-in stream speed rule: vodka v0.9.1 (idea credited there to Jarvis-69 and the bogdy fork), via larp.
+- Stall watch and the removed-card check while frames stop: larp (the check after vodka #3966).
+- What the crash report says of known crash addresses: larp's table of known ends and its troubleshooting page.
+- The watchdog told to quit (`LARP_TITLE_WATCHDOG=0`): larp, the flag found in VIctory-NVIDIA #1428.
+- The raw mouse input taken back from an overlay on focus: funk-larp v2.2.0, via larp.
+- Pad presses kept between two frames: larp.
+- The input script's scene clock (`LARP_INPUT_ANCHOR_QPC`): Dagorhir 0283772231, via larp.
+- The stick dead zone: larp, after jaxe's fork.
+- The aiming sensitivity, the puzzle drag range, the wheel on the weapon wheel's panels, smooth keyboard steering, the flying mouse and the map wheel invert: larp.
+- The input method detached from the game window: larp.
+- The frame time file (`LARP_FRAME_TIMES`): tequila 827511da91, via larp.
+- The opt-in loading and audio pacer waits: tequila v0.6.0 and larp-more-better v0.7.0 (PR #219), via larp.
+- The opt-in reads shield (vodka v0.9.1) and reading threads' memory priority: via larp.
+- The sound's decoding threads in MMCSS "Pro Audio" (`LARP_AUDIO_MMCSS`): vodka v0.9.2 d0a599489c (#5286, JoshTheGameDev).
+- The frame limiter's high-resolution waitable timer (`LARP_FRAME_WAITABLE_TIMER`): vodka v0.9.0.
+- Windows' swapped mouse buttons respected: vodka 0.7.7 (#1994, Kal0s-design).
+- The keyboard gas ramp (`gas_ramp`): vodka v0.9.2 (#45/#50, ash).
+- The logs of earlier starts kept (`LARP_LOG_KEEP`): Hustler AMD beta-3 (Macko).
+- The PlayStation pad reader that never waits for its output report: tequila dbc058a.
+- Low addresses held at the start, and why none are there: Fidelity (after a note by codyrainy).
+
+## Feature by feature: from other forks
+
+- Textures nobody shows bound by bytes and age (opt-in `LARP_PC_RENDER_KEPT_MIB`): Hustler AMD beta 3 (Macko, 90accc0672).
+- The game window's place, size and screen kept from one start to the next (`LARP_WINDOW_PLACE`): vodka v0.9.2 (#18, #27, ge1st).
+- The menu's, the classic panel's and the figures' keys (`LARP_MENU_KEYS`, `LARP_OVERLAY_KEY`): vodka v0.9.0/v0.9.1 (#4204, #4440, James-bb-ALT).
+- A value the menu changes keeps its line's inline comment in `settings.ini`: vodka v0.9.1 (#4949, rdj415).
+- The player's own ReShade loaded before the device (opt-in `LARP_RESHADE`): after Nerr's larp-nerr 7.0 (`reshade.rs`). ReShade is crosire's (BSD-3-Clause) and is not part of csr.
+- The crash report's known causes for the archive reader's inflate checks (+0x1330A44, +0x1330A4A) and NVIDIA 621.47's background compiler fault: vodka v0.9.2 (#4904; #31 reported by Spood).
+- The run's most card memory against the budget, said as the game ends (for the launcher's last-run figures): vodka v0.8.0 (`vram-observed.json`).
+- Exit Game in the pause menu (`LARP_EXIT_GAME`): larp-more-better v0.8.1 (REA, native_pause).
+- The scene queue's room (`LARP_SCENE_QUEUE_ROOM`), and the loader's moves of fields that count backwards: Clancy v2.0.1 (ka1qux, cb464ac9).
+- A pack entry with no type passed over in place of the crash at +0x56EDAB (`LARP_ENTRY_TYPE_GUARD`): Clancy v2.0.1 (ka1qux, 438d71cd).
+
+Feature by feature, picture side (from our earlier larp, GPL-3.0-or-later, and the projects it took them from):
+- Frame Warp on any card, our own program: larp-more-better v0.6.0 (REA) as larp 155x carried it.
+- The 16-bit depth bias scale: victory-bogdy v2.4.0 (ByBogdy), via larp 155x.
+- Film grain row: larp 155x's screen effects (larp-hle screenfx.rs).
+- FOV for all four views: larp 155x (larp-hle fov.rs).
+- larp settings.ini keys read as csr's, cutscene bars "16:9 only": larp 155x (larp-game settings.rs, larp-hle letterbox.rs).
+- Object detail distance held against the title's resets: larp 155x (larp-hle settings.rs), places from ToLIManl/VIctory-Hydra (ecbd78be7).
+- Structures' addresses kept apart from the game's (render/numbers.rs): Fidelity hustler-4 (808squigg) via Nerr's numbers.rs, GPL-3.0-or-later; written anew from their description.
+- Barrier before the distant windows' draws: vodka v0.9.2 (PR #4360, Obuk0 and a vodka contributor), also Fidelity hustler-5.
+- sRGB default views of sRGB textures shaders write: Nerr 7.1 (textures.rs view_format), GPL-3.0-or-later; written anew from R6's description.
+- Full-detail reflections: vodka 0.9.0 (gi_ultra.rs full_reflections; found by Beer via larp-more-better and a vodka contributor, VODKA #5090).
+- Yellow-cast reduction: vodka 0.9.0 (#3069 by somacoder, planes.rs correct_scene).
+- Card kept awake behind menus: larp 155x (cardawake.rs after tequila v0.6.0 accf510; gpuawake.rs after XEL's gpu_awake by Prime1997).
+- Hair shadow fix: larp 155x (apps/larp hair.rs), a port of larp-more-better v0.6.0 (LMB issue #12); also in Fidelity hustler-5.
+- Texture bias floor under our upscalers: tequila v0.6.0 (e314476) via larp 155x.
+- Frame generation reset guard: larp 155x (dlssfg.rs kept_reset) after mothercore a6c4bc1f74.
+- Colour strength row: after Nerr 7.0's live colour controls (GPL-3.0-or-later), written anew from R6's description.
+
+The shader translator's rules for reflections traced at full resolution (GI Ultra): from larp-more-better v0.8.1 by REA, with the original
+authors it credits: the temporal resolves' texel cache and the spatial filters' tiles by zeldapkmn (LarpCity #5225), backported by
+MarkPorohnja (VODKA #902); the three TemporalResolve1 siblings and the filters' gather and store at the pixel from NEAT v0.2.0 by
+clemthohere, as recompdev's tequila carries them; the water reflections' resolve at full resolution by Nerr (larp-nerr), via aqu1nex
+(VODKA #533), its history candidates by PoolBoyVI (VODKA #1285), and its dispatch from the full-size record in the renderer (larp-more-better's
+`draw/water.rs`); the local RT shadows' atlas in one layout (larp-more-better's lowering rules and tequila's code rules, after Vodka by
+skuza) (all GPL-3.0-or-later).
 
 - 0x4e454f
 - 0xkn0wh3r3
@@ -723,3 +823,15 @@ From SHADDER v12.0 (by shadder6, GPL-3.0-or-later), with the original authors it
 - 王锐琪
 - 给伊莉雅补魔
 - 蜃晞芒
+
+## Feature by feature: Ultra GI, trees and water (larp)
+
+From our earlier larp (GPL-3.0-or-later) and the projects it took them from:
+
+- Ultra GI's reflection tile lists kept apart after Ultra: vodka PR #5189 (HabibX34, man4red; f00685be4f) and larp-more-better v0.8.1 (REA, `rtultra.rs` `on_sr_destroy`).
+- No second upscale of Ultra's reflections, Ultra's probe atlas at 16: larp-more-better v0.6.2-v0.8.1 (REA, `rtultra.rs`).
+- Trees that no longer vanish above the title's own tree quality: larp-more-better v0.8.1 (REA, "tree v10"), via tequila v0.6.0 (827e112) and larp (b538e3511d).
+- The water resolve's fallback taps checking the ray ID (opt-in `LARP_WATER_UNWRITTEN`, translator): TibixDev (larp-amd PR #720, d13781ef) as vodka 0.7.1 carries it.
+- Frame generation's history started anew after a gap between frames: larp-more-better v0.8.0 (REA, b72e757 `dlssfg.rs` `history_gap`), via larp (591f32a8b6).
+- The view finish fill's bounded probe (opt-in `LARP_VIEW_FINISH_GUARD`): larp-more-better v0.8.1 (REA, `heap_events/view_guard.rs`).
+- The screen the game opens on (`LARP_MONITOR`): larp-more-better v0.8.1 (REA, `monitor.rs`).

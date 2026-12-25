@@ -5,6 +5,7 @@ pub(crate) mod capture;
 pub mod census;
 pub(crate) mod comfort;
 pub(crate) mod ending;
+pub(crate) mod exit_game; // csr
 mod files;
 mod heap_check;
 mod heap_watch;
@@ -14,10 +15,13 @@ mod layouts;
 pub(crate) mod memory;
 mod movies;
 mod network;
+pub(crate) mod optiscaler;
 pub(crate) mod pieces;
 pub mod program;
 mod reads;
 mod saves;
+mod shield; // csr
+pub(crate) mod reshade; // csr: LARP_RESHADE
 pub(crate) mod safe_start;
 mod services;
 mod skip;
@@ -29,7 +33,9 @@ mod threads;
 mod title;
 pub(crate) mod trim;
 mod user;
+mod waits; // csr
 pub(crate) mod window;
+pub(crate) mod window_place; // csr
 
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
@@ -168,6 +174,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     ending::install();
     let mut places = imports::places(&own.info, &[ours(base), game.answers.clone()].concat())?;
     places.extend(absent::places(&own.info)?);
+    places.extend(waits::places(&own.info)); // csr: LARP_LOAD_POLL_US, LARP_LOAD_HAND_OVER, LARP_AUDIO_PACER_HIRES (opt-in)
     places.extend(movies::places(&own.info, &game.folder, &game.copies, &[memory::imports(base), threads::imports()].concat())?);
     // SAFETY: the build all of these are for, by its hash.
     unsafe {

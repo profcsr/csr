@@ -52,6 +52,7 @@ mod native_actions;
 pub mod pad;
 pub mod pads;
 pub mod pad_bindings;
+mod pad_taps; // csr
 mod playstation;
 #[cfg(test)]
 mod program_tests;
@@ -80,6 +81,8 @@ pub use controls_ini::{keep as keep_in_controls_ini, kept as kept_in_controls_in
 pub use haptics::set_gain_db as set_haptics_gain_db;
 pub use playstation::{TriggerRow, set_lightbar, set_trigger_strength};
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
+// The view's field of view by where the player is (`csr-pc` `engine::view_fov`).
+pub use vehicle::{Seat, in_world, is_cinematic_camera_active, seat};
 
 /// The one build of the game that this is made for (BLAKE3).
 const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";

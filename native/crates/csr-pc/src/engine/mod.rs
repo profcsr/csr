@@ -16,6 +16,7 @@ pub(crate) mod jobs;
 pub(crate) mod order;
 pub mod rain;
 mod rain_range;
+pub mod scene_queue; // csr: LARP_SCENE_QUEUE_ROOM
 mod ranges;
 mod record_guard;
 mod record_room;
@@ -24,7 +25,14 @@ mod small;
 mod tables;
 mod textures;
 pub mod threads;
+pub mod timecycle;
+pub(crate) mod rt_tune;
+mod rain_calendar;
 pub mod view_angle;
+mod grain;
+mod hair;
+pub(crate) mod lod_hold;
+pub mod view_fov;
 mod weather;
 mod weathers;
 
@@ -92,12 +100,24 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         weathers::install(base)?;
     }
     cutscene_bars::install(base);
+    // SAFETY: by contract. (Without it only the grain row does nothing.)
+    unsafe { grain::install(base) };
+    // SAFETY: as above. (Without it only the four views' FOV rows do nothing.)
+    unsafe { view_fov::install(base) };
+    // SAFETY: as above. (Without it only the time of day's rows do nothing.)
+    unsafe { timecycle::install(base) };
+    // SAFETY: as above. (Only if asked for: `LARP_RT_ULTRA`, `LARP_RT_EXPERIMENTAL`.)
+    unsafe { rt_tune::install(base) };
+    // SAFETY: as above. (Only if asked for; without it the title's hair is as it is.)
+    unsafe { hair::install(base) };
     // (Two ends of the game players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);
     record_room::install(crate::title::BUILD, base);
     // (These two only if they are asked for: `HUSTLER_WEATHER_FIX=1`, `HUSTLER_RAIN_FIX=1` or the setting.)
     weather::install(base);
     rain::install(base, weather::installed());
+    // SAFETY: by contract. (Only if asked for: `LARP_WEATHER_RAIN_SKY`, `LARP_WEATHER_RAIN_LINEAR`.)
+    unsafe { rain_calendar::install(base) };
     tracing::info!("the engine: every change is in place");
     Ok(())
 }

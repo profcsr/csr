@@ -11,6 +11,7 @@ publish.workspace = true
 csr-formats.workspace = true
 csr-loader.workspace = true
 csr-opus.workspace = true
+merged-cpu.workspace = true # csr: LARP_AUDIO_MMCSS
 tracing.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",

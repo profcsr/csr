@@ -5,7 +5,8 @@
 //! and above whatever the filter asks for; a build with the `diagnostics`
 //! feature can log every level and by default logs the layer's own debug
 //! lines too. Set `HUSTLER_LOG_FILE` to an absolute path to mirror the same
-//! events to a plain-text file, replacing the previous run's log.
+//! events to a plain-text file, replacing the previous run's log (csr: which is kept first, see
+//! [`keep_older`]).
 //!
 //! # Levels
 //!
@@ -80,7 +81,77 @@ pub fn init() {
 fn open_log(path: &Path) -> anyhow::Result<File> {
     anyhow::ensure!(path.is_absolute(), "expected an absolute log path");
     crate::ensure_outside_repo(path)?;
+    // csr: the log of the start before is kept once per process: the program and its library both open the log, and the second
+    // must not move the file the first is writing (`LARP_LOG_KEPT` holds the process's id once it is done).
+    let id = std::process::id().to_string();
+    if std::env::var("LARP_LOG_KEPT").ok().as_deref() != Some(id.as_str()) {
+        keep_older(path, kept_logs(std::env::var("LARP_LOG_KEEP").ok().as_deref()));
+        // SAFETY: set while the log is being opened, before any other thread of ours reads the environment.
+        unsafe { std::env::set_var("LARP_LOG_KEPT", &id) };
+    }
     Ok(File::create(path)?)
+}
+
+/// csr: how many logs of earlier starts are kept (`LARP_LOG_KEEP`, 30; 0: the log of the start before is replaced, as without it).
+fn kept_logs(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(30).min(1000)
+}
+
+/// csr: the log of the start before, moved into `<name>-older` beside it under the time it was last written (`<name> 2026-12-25 14-03-07.log`,
+/// UTC), and of those only the newest `keep` kept. Nothing is kept with 0; a failure only costs the old log. From Hustler AMD beta-3
+/// (its start script keeps the last 30 starts' logs), written anew; GPL-3.0.
+fn keep_older(path: &Path, keep: usize) {
+    if keep == 0 {
+        return;
+    }
+    let Some(meta) = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file) else { return };
+    let (Some(stem), Some(folder)) = (path.file_stem().map(|s| s.to_string_lossy().into_owned()), path.parent()) else { return };
+    let extension = path.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let older = folder.join(format!("{stem}-older"));
+    // Its last write, not its creation: Windows gives a file made again under the same name within seconds the old one's creation time.
+    let began = meta.modified().or_else(|_| meta.created()).ok();
+    let stamp = began.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(|| "unknown".to_owned(), |d| stamp(d.as_secs()));
+    if std::fs::create_dir_all(&older).is_err() {
+        return;
+    }
+    let mut to = older.join(format!("{stem} {stamp}{extension}"));
+    for n in 2.. {
+        if !to.exists() {
+            break;
+        }
+        to = older.join(format!("{stem} {stamp} ({n}){extension}"));
+    }
+    if std::fs::rename(path, &to).is_err() {
+        return;
+    }
+    // The newest `keep` by name: the stamps sort by time.
+    let mut all: Vec<_> = std::fs::read_dir(&older)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stem} "))))
+        .collect();
+    all.sort();
+    for gone in all.iter().take(all.len().saturating_sub(keep)) {
+        let _ = std::fs::remove_file(gone);
+    }
+}
+
+/// csr: `seconds` since 1970 as `2026-12-25 14-03-07` (UTC; a name for a file).
+fn stamp(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}", rest / 3_600, rest / 60 % 60, rest % 60)
 }
 
 fn subscriber(filter: EnvFilter, path: Option<&Path>) -> impl tracing::Subscriber + Send + Sync {
@@ -130,6 +201,27 @@ mod tests {
         assert!(!log.contains("previous run"));
         assert!(!log.contains("filtered out"));
         assert!(!log.contains('\x1b'));
+    }
+
+    #[test]
+    fn the_logs_of_earlier_starts_are_kept_newest_first_and_only_so_many() {
+        assert_eq!(stamp(0), "1970-01-01 00-00-00");
+        assert_eq!(stamp(1_766_671_387), "2025-12-25 14-03-07");
+        assert_eq!((kept_logs(None), kept_logs(Some(" 5 ")), kept_logs(Some("0")), kept_logs(Some("x"))), (30, 5, 0, 30));
+        let dir = Scratch::new("log-keep");
+        let path = dir.0.join("csr.log");
+        let older = dir.0.join("csr-older");
+        for run in 0..4 {
+            fs::write(&path, format!("run {run}")).unwrap();
+            keep_older(&path, 2);
+            assert!(!path.exists());
+        }
+        let kept: Vec<_> = fs::read_dir(&older).unwrap().flatten().map(|e| fs::read_to_string(e.path()).unwrap()).collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        // With 0 the log is left to be replaced.
+        fs::write(&path, "last").unwrap();
+        keep_older(&path, 0);
+        assert!(path.exists());
     }
 
     #[test]

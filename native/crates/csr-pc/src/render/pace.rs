@@ -147,11 +147,83 @@ fn sleep(time: Duration) {
         }
     }
     let time = until.saturating_duration_since(Instant::now());
-    if let Some(most) = time.checked_sub(AWAKE) {
-        std::thread::sleep(most);
+    // csr: LARP_FRAME_WAITABLE_TIMER: the same deadline, with less of it spun.
+    let (slept, _) = split(time, waitable_timer());
+    if !slept.is_zero() && !(waitable_timer() && timer::wait(slept)) {
+        if let Some(most) = time.checked_sub(AWAKE) {
+            std::thread::sleep(most);
+        }
     }
     while Instant::now() < until {
         std::hint::spin_loop();
+    }
+}
+
+/// csr: what of a wait of `time` is slept and what is spun to its end: with a high-resolution timer only the last [`TIMER_AWAKE`], else the
+/// last [`AWAKE`] (Windows' sleep wakes up to a tick late). The end is the same either way: the spin runs to it.
+fn split(time: Duration, timer: bool) -> (Duration, Duration) {
+    let awake = if timer { TIMER_AWAKE } else { AWAKE };
+    match time.checked_sub(awake) {
+        Some(slept) => (slept, awake),
+        None => (Duration::ZERO, time),
+    }
+}
+
+/// csr: what a high-resolution waitable timer may wake late by, spun instead.
+const TIMER_AWAKE: Duration = Duration::from_micros(400);
+
+/// csr: `LARP_FRAME_WAITABLE_TIMER=1` (off): the frame limiter's waits sleep on a high-resolution waitable timer of the thread's own and spin
+/// only their last 0.4 ms, where they spin the last 1.5 ms after Windows' sleep: the same deadlines, less of a core spent. Off until an A/B
+/// shows no wait ends later (a timer that wakes late would). From vodka v0.9.0 (`LARP_FRAME_WAITABLE_TIMER`, on there), GPL-3.0-or-later.
+fn waitable_timer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_FRAME_WAITABLE_TIMER").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("pace: the frame waits sleep on a high-resolution timer and spin their last 0.4 ms (LARP_FRAME_WAITABLE_TIMER)");
+        }
+        on
+    })
+}
+
+/// csr: a thread's own high-resolution waitable timer.
+mod timer {
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer, WaitForSingleObject,
+    };
+
+    struct Timer(HANDLE);
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            // SAFETY: the handle this thread made.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    thread_local! {
+        static TIMER: Option<Timer> = {
+            // SYNCHRONIZE | TIMER_MODIFY_STATE; unnamed.
+            // SAFETY: default security attributes and no name.
+            let handle = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, 0x0010_0002) };
+            (!handle.is_null()).then_some(Timer(handle))
+        };
+    }
+
+    /// Sleeps `time` on this thread's timer; false (nothing slept) without one.
+    pub(super) fn wait(time: Duration) -> bool {
+        // Relative, in 100 ns units.
+        let due = -i64::try_from(time.as_nanos() / 100).unwrap_or(i64::MAX);
+        TIMER
+            .try_with(|timer| {
+                timer.as_ref().is_some_and(|timer| {
+                    // SAFETY: this thread's own timer.
+                    unsafe { SetWaitableTimer(timer.0, &due, 0, None, std::ptr::null(), 0) != 0 && WaitForSingleObject(timer.0, INFINITE) == 0 }
+                })
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -160,6 +232,26 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn the_timer_spins_less_of_a_wait_and_never_sleeps_past_it() {
+        let us = Duration::from_micros;
+        assert_eq!(split(us(10_000), false), (us(8_500), us(1_500)));
+        assert_eq!(split(us(10_000), true), (us(9_600), us(400)));
+        assert_eq!(split(us(1_000), false), (Duration::ZERO, us(1_000)));
+        assert_eq!(split(us(300), true), (Duration::ZERO, us(300)));
+        for time in [us(0), us(399), us(5_000), us(16_667)] {
+            for t in [false, true] {
+                let (slept, spun) = split(time, t);
+                assert_eq!(slept + spun, time);
+            }
+        }
+        // The timer sleeps at least what it is asked for.
+        let begun = Instant::now();
+        if timer::wait(us(3_000)) {
+            assert!(begun.elapsed() >= us(2_900), "{:?}", begun.elapsed());
+        }
+    }
 
     #[test]
     fn a_frame_is_as_long_as_the_engine_and_the_player_want() {

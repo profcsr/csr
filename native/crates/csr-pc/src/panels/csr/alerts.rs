@@ -20,10 +20,12 @@
 //!   show within [`PENDING_S`] is dropped (counted).
 //! - Zero cost when off: the panels' thread reads one byte.
 //!
-//! On this engine (no translating layer between the title and the card) larp's two other kinds have nothing to measure:
-//! "layer thread" (the card waiting on the layer's own submit thread: the engine's lists go to the card from its own
-//! threads) and "upscaler" (an upscaler asked for that cannot run: the renderer falls back to the engine's own and logs
-//! why at the start). Their rows are not offered.
+//! "Upscaler" (larp's `runtime` kind, `alert_runtime`): an upscaler asked for that cannot run in this run, so the engine's
+//! own answers; said once for each reason, the reason its loading gave (`crate::render::upscaler::problem`).
+//!
+//! On this engine (no translating layer between the title and the card) larp's "layer thread" kind has nothing to measure:
+//! the card waiting on the layer's own submit thread (the engine's lists go to the card from its own threads). Its row is
+//! not offered.
 //!
 //! Inspired by VODKA v0.7.7's `perf_alerts` and advisor (GPL-3.0-or-later, after TrustNo1's work), larp-more-better's
 //! "+N fps" deltas and jaxe's stutter row (GPL-3.0-or-later); no code taken from them.
@@ -83,9 +85,11 @@ pub(crate) enum Kind {
     Hitches = 3,
     /// A gate counted something in the last 5 s.
     Integrity = 4,
+    /// An upscaler asked for that cannot run in this run, and why (larp's `runtime` kind).
+    Runtime = 5,
 }
 
-pub(crate) const KINDS: [Kind; 5] = [Kind::Frames, Kind::Vram, Kind::Shaders, Kind::Hitches, Kind::Integrity];
+pub(crate) const KINDS: [Kind; 6] = [Kind::Frames, Kind::Vram, Kind::Shaders, Kind::Hitches, Kind::Integrity, Kind::Runtime];
 
 impl Kind {
     /// Its name in `LARP_PERF_ALERTS_MUTE`, the F10 row's key (`alert_<key>`) and the log.
@@ -96,6 +100,7 @@ impl Kind {
             Kind::Shaders => "shaders",
             Kind::Hitches => "hitches",
             Kind::Integrity => "integrity",
+            Kind::Runtime => "runtime",
         }
     }
 
@@ -186,6 +191,8 @@ pub(crate) struct Sample {
     pub vram: Option<[u64; 2]>,
     /// The gates' last 5 s window: 0 none counted, 2 one counted; its message key.
     pub integrity: (u8, &'static str),
+    /// An upscaler asked for that is not to be had, and why (`crate::render::upscaler::problem`).
+    pub runtime: Option<String>,
 }
 
 impl Sample {
@@ -238,7 +245,7 @@ fn rule(kind: Kind) -> Option<Rule> {
         Kind::Shaders => Rule { gain: 2, decay: 1, mark: 4, most: 8 },
         // A hitch in 3 or 4 seconds of a short while.
         Kind::Hitches => Rule { gain: 3, decay: 1, mark: 9, most: 12 },
-        Kind::Integrity => return None,
+        Kind::Integrity | Kind::Runtime => return None,
     })
 }
 
@@ -249,7 +256,7 @@ fn bad(kind: Kind, s: &Sample) -> Option<bool> {
         Kind::Vram => s.vram_full(),
         Kind::Shaders => Some(s.pipeline_wait_ms >= 40.0),
         Kind::Hitches => (s.frames > 0).then(|| s.hitches >= 1 && s.pipeline_wait_ms < 10.0),
-        Kind::Integrity => None,
+        Kind::Integrity | Kind::Runtime => None,
     }
 }
 
@@ -340,6 +347,8 @@ pub(crate) struct Watch {
     play_since: Option<f64>,
     /// The integrity level last said, and since when it is clean again.
     integrity_said: u8,
+    /// The upscaler's problem last said: each one once.
+    runtime_said: Option<String>,
     green_since: Option<f64>,
     pub tally: [Tally; KINDS.len()],
     pub last: Option<(Toast, f64)>,
@@ -385,6 +394,13 @@ impl Watch {
                 }
             } else {
                 self.green_since = None;
+            }
+            // An upscaler that cannot run: said once for each reason (larp's).
+            if let Some(why) = &s.runtime
+                && self.runtime_said.as_ref() != Some(why)
+            {
+                self.runtime_said = Some(why.clone());
+                raised.push(Kind::Runtime);
             }
         }
         for kind in raised {
@@ -478,6 +494,7 @@ pub(crate) fn compose(kind: Kind, s: &Sample, ledger: &Ledger) -> Toast {
             let key = if level >= 2 { "alerts.integrity.fail" } else { "alerts.integrity.check" };
             (level >= 2, f(key, &[&t(why)]), t("alerts.hint.integrity").to_owned(), "perf_alerts")
         }
+        Kind::Runtime => (true, f("alerts.runtime", &[&s.runtime.as_deref().unwrap_or("-")]), t("alerts.hint.runtime").to_owned(), "upscaler"),
     };
     Toast { kind, important, head, hint, jump }
 }
@@ -700,6 +717,7 @@ impl Live {
             queued: second.queued,
             vram: second.vram,
             integrity: integrity(second.gates),
+            runtime: crate::render::upscaler::problem(),
         }
     }
 }
@@ -850,6 +868,7 @@ mod tests {
             queued: 0,
             vram: Some([6 << 30, 10 << 30]),
             integrity: (0, "perf.integrity.why.ok"),
+            runtime: None,
         }
     }
 
@@ -875,7 +894,8 @@ mod tests {
             assert_eq!(jump(kind, &calm(0.0)), "perf_alerts");
         }
         // Every row named is one of csr's F10 (an option's key, or the recommended settings' action).
-        for key in ["draw_distance", "texture_detail", "perf_alerts", "*auto"] {
+        assert_eq!(jump(Kind::Runtime, &Sample { runtime: Some("DLSS not there".into()), ..calm(0.0) }), "upscaler");
+        for key in ["draw_distance", "texture_detail", "perf_alerts", "*auto", "upscaler"] {
             assert!(super::super::layout::LAYOUT.iter().flat_map(|(_, s)| s.iter()).any(|(_, keys)| keys.contains(&key)), "{key}");
         }
     }
@@ -970,6 +990,19 @@ mod tests {
         assert_eq!(integrity(Some([0, 0, 3, 1])), (2, "perf.integrity.why.g3"));
         assert_eq!(integrity(Some([0; 4])).0, 0);
         assert_eq!(integrity(None).0, 0);
+    }
+
+    #[test]
+    fn an_upscaler_problem_is_said_once_for_each_reason() {
+        let mut w = Watch::default();
+        let why = |s: f64| Sample { runtime: Some("FSR not there: no library.".into()), ..calm(s) };
+        assert_eq!(run(&mut w, 0, 100, ON, why), vec![(10, Kind::Runtime)]);
+        let other = |s: f64| Sample { runtime: Some("DLSS not there: not readied.".into()), ..calm(s) };
+        assert_eq!(run(&mut w, 100, 140, ON, other), vec![(100, Kind::Runtime)]);
+        // Muted by its row, it is counted and not shown.
+        let mut w = Watch::default();
+        assert!(run(&mut w, 0, 40, Gate { level: Level::All, muted: Kind::Runtime.bit() }, why).is_empty());
+        assert_eq!(w.tally[Kind::Runtime as usize].muted, 1);
     }
 
     #[test]

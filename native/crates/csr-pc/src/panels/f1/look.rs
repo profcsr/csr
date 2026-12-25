@@ -222,15 +222,49 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // SHARPENER, TEXTURE LOD BIAS; the base's own beside the engine's row
         // nearest them.
         &[
-            ("look.section.presets", &["+picture_preset", "+graphics_preset"]),
+            ("look.section.presets", &["+picture_preset", "+graphics_preset", "+preset"]),
             (
                 "look.section.output",
-                &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
+                &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+frame_warp_own", "+adapter", "+monitor", "+window_place"],
             ),
-            ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
-            ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance"]),
+            ("look.section.upscaler", &["+dlss_preset", "+dlss_jitter_floor", "+dlss_keep_sr", "upscaler_sharpening", "+sharpener"]),
+            (
+                "look.section.detail",
+                &[
+                    "+mip_bias",
+                    "+mip_bias_floor",
+                    "+aniso",
+                    "taa",
+                    "+allow_taa_off",
+                    "draw_distance",
+                    "+tree_fix",
+                    "+sampler_point_mip_aniso",
+                    "+window_fence",
+                ],
+            ),
             ("look.section.world", &["crowd_density", "traffic_density"]),
-            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "reflection_quality", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
+            (
+                "look.section.ray_tracing",
+                &[
+                    "+ray_tracing",
+                    "+ray_reconstruction",
+                    "+rr_preset",
+                    "+rr_raw",
+                    "+rr_water",
+                    "+rr_specular_motion",
+                    "+rr_sanitize_color",
+                    "+dlss_mask_combine",
+                    "reflection_quality",
+                    "+hw_rt_host",
+                    "+hw_rt_positions",
+                    "+hw_rt_compact",
+                    "+rt_ultra",
+                    "+rt_experimental",
+                    "+reflection_tiles",
+                    "+ultra_reflection_upscale",
+                    "+ultra_probe_atlas",
+                ],
+            ),
         ],
     ),
     (
@@ -238,7 +272,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             (
                 "look.section.effects",
-                &["+vignette", "+aim_vignette", "+darkening_strength", "+screen_gradient", "+screen_overlay", "+lens_flare", "+depth_of_field", "+heat_haze", "+weather"],
+                &["+vignette", "+aim_vignette", "+darkening_strength", "+screen_gradient", "+screen_overlay", "+lens_flare", "+depth_of_field", "+heat_haze", "+weather", "+rain_sky", "+rain_linear", "+reshade"],
             ),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
@@ -260,6 +294,8 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "+repainted_textures",
                 "+chroma_scrub",
                 "+mirror_light",
+                "+hair_shadow_fix",
+                "+d16_bias",
             ],
         )],
     ),
@@ -272,14 +308,14 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             // The Memory rows: its texture quality is the base's texture
             // detail (one row); the rest from `extra::STARTS`.
             ("look.section.copies", &["+wc_no_back", "+inplace_view", "+soft_views", "+texture_no_wait"]),
-            ("look.section.texture_memory", &["texture_detail", "+texture_pass_budget"]),
+            ("look.section.texture_memory", &["texture_detail", "+texture_pass_budget", "+kept_mib", "+kept_seconds", "+stream_speed_rule"]),
             ("look.section.ram", &["+ram_trim", "+pipeline_release", "+audio_heap_lock"]),
         ],
     ),
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "xell_tick", "fsr_fg_swapchain", "antilag2", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "xell_tick", "fsr_fg_swapchain", "antilag2", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate", "+fg_reset_guard"]),
         ],
     ),
     (
@@ -289,12 +325,12 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+what_limits_fps", "+fps_line", "+panel_corner", "+advisor"]),
             ("look.section.hud", &["hud_placement", "hud_scale"]),
             ("look.section.language", &["language"]),
-            ("look.section.output", &["+display_mode", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
-            ("look.section.start", &["+skip_intro", "+skip_start", "+dark_title"]),
-            ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side"]),
-            ("look.section.achievements", &["+achievements", "+pause_entries"]),
+            ("look.section.output", &["+display_mode", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "+hdr_refresh", "sync_interval", "+tearing", "+pace", "+frame_waitable_timer"]),
+            ("look.section.start", &["+skip_intro", "+skip_start", "+dark_title", "+exit_game"]),
+            ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side", "+gpu_awake_light"]),
+            ("look.section.achievements", &["+achievements", "achievement_toasts", "+pause_entries"]),
             ("look.section.screenshots", &["+screenshot_folder"]),
-            ("look.section.sound", &["+dsp_gain"]),
+            ("look.section.sound", &["+dsp_gain", "+audio_mmcss"]),
         ],
     ),
     (
@@ -305,6 +341,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &[
                     "+panel_shown",
                     "+perf_overlay",
+                    "+overlay_key",
                     "+stats_see",
                     "+stats_fps",
                     "+stats_game",
@@ -332,14 +369,14 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             // SPEED; the pads' with OTHER CONTROLLERS and STADIA CONTROLLER; and
             // KEY BINDINGS' list (`fill_bindings`).
             (SHARE_CONTROLS, &[]),
-            ("look.section.input", &["+controls", "*mnk", "+game_keyboard", "+mouse_capture", "+english_keyboard"]),
+            ("look.section.input", &["+controls", "*mnk", "+game_keyboard", "+mouse_capture", "+english_keyboard", "+mouse_reclaim", "+ime_detach"]),
             (
                 "look.section.mouse",
-                &["+sensitivity", "+native_mouse", "+invert_y", "+lmb_melee", "+menu_mouse", "+wheel_invert",
-                    "+mouse_linear_look", "+wheel_sensitivity", "+map_drag_invert", "+map_drag_sensitivity", "+map_key_speed"],
+                &["+sensitivity", "+ads_sensitivity", "+native_mouse", "+invert_y", "+lmb_melee", "+menu_mouse", "+wheel_invert",
+                    "+mouse_linear_look", "+wheel_sensitivity", "+wheel_radial_panels", "+stick_drag_range", "+map_drag_invert", "+map_wheel_invert", "+map_drag_sensitivity", "+map_key_speed"],
             ),
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
+            ("look.section.vehicle", &["*keyboard_driving", "+smooth_steering", "+gas_ramp", "+flight_mouse", "+wheel_hold"]),
             ("look.section.binding_options", &["+bindings_only"]),
             (
                 "look.section.pad",
@@ -360,6 +397,8 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "left_stick_curve",
                     "right_stick_sensitivity",
                     "right_stick_curve",
+                    "stick_dead_zone",
+                    "+pad_taps",
                 ],
             ),
             (
@@ -380,7 +419,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // What the menu does (profiles, export, preload, save...) is on the action bar under
         // every tab ([`entries`]), not here.
         &[
-            ("look.section.menu", &["*see", "*text", "+menu_layout", "+menu_graphs"]),
+            ("look.section.menu", &["*see", "*text", "+menu_layout", "+menu_graphs", "+menu_keys"]),
             ("look.section.folders", &["*home_folder", "*cache_folder"]),
             ("look.section.shaders", &["+preload_workers", "+engine"]),
         ],
@@ -407,7 +446,48 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+bake_flush_narrow",
                 ],
             ),
-            ("look.section.title_fixes", &["+rain_range", "+record_guard", "+skip_title_asserts"]),
+            (
+                "look.section.title_fixes",
+                &[
+                    "+rain_range",
+                    "+record_guard",
+                    "+skip_title_asserts",
+                    "+frame_batch_guard",
+                    "+node_lock_pair",
+                    "+node_wait_s",
+                    "+stall_s",
+                    "+stall_removed_check",
+                    "+pool_full_guard",
+                    "+entry_type_guard",
+                    "+scene_queue_room",
+                    "+title_watchdog",
+                    "+title_guards",
+                    "+view_finish_guard",
+                    "+water_full_record",
+                ],
+            ),
+            (
+                "look.section.diagnostics",
+                &[
+                    "+jobpool_log",
+                    "+jobpool_scale",
+                    "+load_hand_over",
+                    "+load_poll_us",
+                    "+audio_pacer_hires",
+                    "+dstorage_memprio",
+                    "+dstorage_shield",
+                    "+d3d12_bg_mode",
+                    "+driver_cache_trim",
+                    "+frame_times",
+                    "+rain_linear_exp",
+                    "+ray_regen_split",
+                    "+ray_regen_stability",
+                    "+ray_regen_max_radiance",
+                    "+ray_regen_diffuse_hit",
+                    "+ray_regen_bypass",
+                    "+ray_regen_validation",
+                ],
+            ),
         ],
     ),
 ];
@@ -896,7 +976,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                         "upscaler_sharpening"|"texture_detail"|"motion_blur"|"exposure"|"gamma"|"reflection_quality"|"scaling_mode")
                         && !unused(s,&s.opts[o]),
                     Item::Start(n)=>matches!(super::extra::STARTS[n].key,
-                        "picture_preset"|"graphics_preset"|"aspect_ratio"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
+                        "picture_preset"|"graphics_preset"|"preset"|"aspect_ratio"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
                         // switch out of reach leaves no way back (anth_iv, 12-17).
                         |"menu_layout"|"menu_graphs"),
@@ -1002,6 +1082,12 @@ fn search_letter(vk: u8) -> Option<char> {
 /// A section's heading in the language shown (the untested groups are named by tab keys).
 fn t_section(title: &'static str) -> &'static str {
     t(title)
+}
+
+/// Every key of this look's layout (csr's is `crate::panels::csr::layout::LAYOUT`).
+#[cfg(test)]
+pub(super) fn layout_keys() -> Vec<&'static str> {
+    LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).flat_map(|(_, keys)| keys.iter().copied()).collect()
 }
 
 /// Which page is shown.

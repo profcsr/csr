@@ -118,6 +118,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let wait = wait_of(std::env::var("HUSTLER_PC_RENDER_WAIT").ok().as_deref());
     let programs = Programs::new(pipelines, Box::new(device::described), wait).noted_in(drawn);
     super::clock::start(&device);
+    super::stall::start(&device); // csr: LARP_STALL_S
     {
         let space = space.clone();
         super::crash::ask(Box::new(move |va| space.what_is(va)));
@@ -206,6 +207,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
                 if turn.is_multiple_of(5) {
                     driver::look(&mut driver_last);
                     super::gates::tell(&r);
+                    super::vram_peak::look(); // csr
                 }
                 if let Some(Err(why)) = tell.as_ref().map(driver::learnt_nothing) {
                     tracing::warn!(why, "PC renderer: the driver goes on learning");

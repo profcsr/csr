@@ -46,7 +46,7 @@ mod tests {
         }
         let after = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let want = before.replace("bind_a = pad:b ; swapped", "bind_a = default").replace("20, b\r\n", "20, b\r\nbind_create_x = screenshot\r\n");
+        let want = before.replace("bind_a = pad:b ; swapped", "bind_a = default ; swapped").replace("20, b\r\n", "20, b\r\nbind_create_x = screenshot\r\n");
         assert_eq!(after, want);
         let file = File::parse(&after);
         let (_, warnings) = pad_bindings::parse_config(file.entries().filter(|e| pad_bindings::is_key(e.key)).map(|e| (e.key, e.value)));

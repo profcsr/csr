@@ -779,7 +779,7 @@ impl Views {
             places: Places::new(TITLE),
             borrows: AtomicBool::new(borrows()),
             shapes: Shapes::new(SHAPES),
-            described: Samplers::new(),
+            described: Samplers::new(device),
             shows: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             unborn: Mutex::default(),
             turns: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
